@@ -101,6 +101,53 @@ func TestAccConnectorAdoptsExistingWithSameConfig(t *testing.T) {
 	})
 }
 
+func TestAccConnectorDetectsSensitiveDrift(t *testing.T) {
+	t.Parallel()
+
+	c := client.New(client.Config{URL: os.Getenv("KAFKA_CONNECT_URL")})
+	_, factories := testAccProvider()
+	r.Test(t, r.TestCase{
+		PreCheck:          func() { testAccPreCheck(t) },
+		ProviderFactories: factories,
+		Steps: []r.TestStep{
+			{
+				Config: testResourceConnectorSensitive,
+				Check:  r.TestCheckNoResourceAttr("kafka-connect_connector.sensitive", "config.connection.password"),
+			},
+			{
+				// Change the password outside of Terraform
+				PreConfig: func() {
+					conn, err := c.GetConnector(t.Context(), "sensitive-sink")
+					if err != nil {
+						t.Fatalf("reading connector: %v", err)
+					}
+					conn.Config["connection.password"] = "changed"
+					if err := c.UpdateConnector(t.Context(), conn); err != nil {
+						t.Fatalf("updating connector: %v", err)
+					}
+				},
+				Config:             testResourceConnectorSensitive,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				// Restore the password from the config
+				Config: testResourceConnectorSensitive,
+				Check: func(*terraform.State) error {
+					conn, err := c.GetConnector(t.Context(), "sensitive-sink")
+					if err != nil {
+						return err
+					}
+					if conn.Config["connection.password"] != "secret" {
+						return fmt.Errorf("password should be restored, got %v", conn.Config["connection.password"])
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
 func TestConnectorStateUpgradeV0(t *testing.T) {
 	t.Parallel()
 
@@ -237,6 +284,24 @@ resource "kafka-connect_connector" "adopt" {
     "topics"          = "orders"
     "connection.url"  = "jdbc:sqlite:adopt.db"
     "auto.create"     = "true"
+  }
+}
+`
+
+const testResourceConnectorSensitive = `
+resource "kafka-connect_connector" "sensitive" {
+  name = "sensitive-sink"
+
+  config = {
+    "name"            = "sensitive-sink"
+    "connector.class" = "io.confluent.connect.jdbc.JdbcSinkConnector"
+    "tasks.max"       = "1"
+    "topics"          = "orders"
+    "connection.url"  = "jdbc:sqlite:sensitive.db"
+  }
+
+  config_sensitive = {
+    "connection.password" = "secret"
   }
 }
 `
