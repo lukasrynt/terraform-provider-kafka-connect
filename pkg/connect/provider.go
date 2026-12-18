@@ -43,19 +43,19 @@ func Provider(version string) *schema.Provider {
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_BASIC_AUTH_PASSWORD", ""),
 			},
 			"tls_root_ca_file": {
-				Description: "PEM file with root CAs to verify the server. Can be set with `KAFKA_CONNECT_TLS_ROOT_CA_FILE`.",
+				Description: "Path to the PEM root CAs to verify the server. Can be set with `KAFKA_CONNECT_TLS_ROOT_CA_FILE`.",
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_ROOT_CA_FILE", ""),
 			},
 			"tls_auth_crt": {
-				Description: "PEM client certificate for TLS authentication. Can be set with `KAFKA_CONNECT_TLS_AUTH_CRT`.",
+				Description: "Path to the PEM client certificate for TLS auth. Can be set with `KAFKA_CONNECT_TLS_AUTH_CRT`.",
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_AUTH_CRT", ""),
 			},
 			"tls_auth_key": {
-				Description: "PEM client key for TLS authentication. Can be set with `KAFKA_CONNECT_TLS_AUTH_KEY`.",
+				Description: "Path to the PEM client key for TLS auth. Can be set with `KAFKA_CONNECT_TLS_AUTH_KEY`.",
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_AUTH_KEY", ""),

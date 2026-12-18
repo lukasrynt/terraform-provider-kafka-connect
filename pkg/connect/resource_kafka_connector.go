@@ -46,13 +46,14 @@ func kafkaConnectorResource() *schema.Resource {
 			},
 			keyConfig: {
 				Type:        schema.TypeMap,
+				Elem:        &schema.Schema{Type: schema.TypeString},
 				Required:    true,
 				Description: "Connector configuration. Must contain `name`.",
 			},
 			keyConfigSensitive: {
 				Type:        schema.TypeMap,
+				Elem:        &schema.Schema{Type: schema.TypeString},
 				Optional:    true,
-				ForceNew:    false,
 				Sensitive:   true,
 				Description: "Sensitive connector configuration, such as passwords. Masked in plan output.",
 			},
@@ -178,7 +179,6 @@ func mapFromRD(d *schema.ResourceData, key string) map[string]any {
 	return d.Get(key).(map[string]any)
 }
 
-// if there are duplicate keys this will always take the kv from second!!!
 func combineMaps(first map[string]any, second map[string]any) map[string]any {
 	union := make(map[string]any)
 	maps.Copy(union, first)

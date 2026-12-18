@@ -55,7 +55,7 @@ provider "kafka-connect" {
 - `basic_auth_password` (String, Sensitive) Basic auth password. Can be set with `KAFKA_CONNECT_BASIC_AUTH_PASSWORD`.
 - `basic_auth_username` (String) Basic auth username. Can be set with `KAFKA_CONNECT_BASIC_AUTH_USERNAME`.
 - `headers` (Map of String) Additional HTTP headers sent with every request.
-- `tls_auth_crt` (String) PEM client certificate for TLS authentication. Can be set with `KAFKA_CONNECT_TLS_AUTH_CRT`.
+- `tls_auth_crt` (String) Path to the PEM client certificate for TLS auth. Can be set with `KAFKA_CONNECT_TLS_AUTH_CRT`.
 - `tls_auth_is_insecure` (Boolean) Skip verification of the server certificate. Can be set with `KAFKA_CONNECT_TLS_IS_INSECURE`.
-- `tls_auth_key` (String) PEM client key for TLS authentication. Can be set with `KAFKA_CONNECT_TLS_AUTH_KEY`.
-- `tls_root_ca_file` (String) PEM file with root CAs to verify the server. Can be set with `KAFKA_CONNECT_TLS_ROOT_CA_FILE`.
+- `tls_auth_key` (String) Path to the PEM client key for TLS auth. Can be set with `KAFKA_CONNECT_TLS_AUTH_KEY`.
+- `tls_root_ca_file` (String) Path to the PEM root CAs to verify the server. Can be set with `KAFKA_CONNECT_TLS_ROOT_CA_FILE`.
