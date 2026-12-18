@@ -46,8 +46,7 @@ func kafkaConnectorResource() *schema.Resource {
 			},
 			keyConfig: {
 				Type:        schema.TypeMap,
-				Optional:    true,
-				ForceNew:    false,
+				Required:    true,
 				Description: "Connector configuration. Must contain `name`.",
 			},
 			keyConfigSensitive: {

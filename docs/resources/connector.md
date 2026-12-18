@@ -43,11 +43,11 @@ resource "kafka-connect_connector" "sqlite_sink" {
 
 ### Required
 
+- `config` (Map of String) Connector configuration. Must contain `name`.
 - `name` (String) The name of the connector. Must match `config.name`.
 
 ### Optional
 
-- `config` (Map of String) Connector configuration. Must contain `name`.
 - `config_sensitive` (Map of String, Sensitive) Sensitive connector configuration, such as passwords. Masked in plan output.
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
 
