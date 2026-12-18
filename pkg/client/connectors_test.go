@@ -101,6 +101,27 @@ func TestGetConnector(t *testing.T) {
 		}
 	})
 
+	t.Run("context bounds a slow request", func(t *testing.T) {
+		t.Parallel()
+
+		// Hang until the client gives up
+		c := newTestClient(t, func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		})
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := c.GetConnector(ctx, "sink")
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("expected deadline exceeded, got: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Errorf("expected return around 200ms, got %v", elapsed)
+		}
+	})
+
 	t.Run("stops retrying when context is done", func(t *testing.T) {
 		t.Parallel()
 

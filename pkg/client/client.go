@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	requestTimeout   = 30 * time.Second
 	retryCount       = 60
 	retryWaitTime    = 250 * time.Millisecond
 	retryMaxWaitTime = 5 * time.Second
@@ -31,11 +30,11 @@ type Client struct {
 }
 
 // New returns a client that retries rebalance conflicts (409) with exponential backoff
-// until the retries run out or the request context is done.
+// until the retries run out or the request context is done. Requests have no timeout of
+// their own, the context bounds them.
 func New(cfg Config) *Client {
 	httpClient := resty.New().
 		SetBaseURL(cfg.URL).
-		SetTimeout(requestTimeout).
 		SetTLSClientConfig(cfg.TLS).
 		SetHeader("Accept", contentTypeJSON).
 		SetHeaders(cfg.Headers).
