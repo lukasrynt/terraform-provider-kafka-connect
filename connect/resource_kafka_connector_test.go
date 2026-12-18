@@ -1,4 +1,4 @@
-package connect
+package connect_test
 
 import (
 	"errors"
@@ -7,45 +7,55 @@ import (
 	"time"
 
 	r "github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	kc "github.com/ricardo-ch/go-kafka-connect/v3/lib/connectors"
+
+	"github.com/Mongey/terraform-provider-kafka-connect/connect"
 )
 
 func TestAccConnectorConfigUpdate(t *testing.T) {
+	t.Parallel()
+
+	p, factories := testAccProvider()
 	r.Test(t, r.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testProviderFactories,
+		ProviderFactories: factories,
 		Steps: []r.TestStep{
 			{
-				Config: testResourceConnector_initialConfig,
-				Check:  testResourceConnector_initialCheck,
+				Config: testResourceConnectorInitialConfig,
+				Check: r.ComposeTestCheckFunc(
+					r.TestCheckResourceAttr("kafka-connect_connector.test", "id", "sqlite-sink"),
+					testCheckTasksMax(p, "2"),
+				),
 			},
 			{
-				Config:            testResourceConnector_initialConfig,
+				Config:            testResourceConnectorInitialConfig,
 				ResourceName:      "kafka-connect_connector.test",
 				ImportStateVerify: true,
 				ImportState:       true,
 			},
 			{
-				Config: testResourceConnector_updateConfig,
-				Check:  testResourceConnector_updateCheck,
+				Config: testResourceConnectorUpdateConfig,
+				Check:  testCheckTasksMax(p, "1"),
 			},
 		},
 	})
 }
 
-// TestAccConnectorWithTimeouts tests that custom timeouts are properly accepted.
 func TestAccConnectorWithTimeouts(t *testing.T) {
+	t.Parallel()
+
+	_, factories := testAccProvider()
 	r.Test(t, r.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testProviderFactories,
+		ProviderFactories: factories,
 		Steps: []r.TestStep{
 			{
-				Config: testResourceConnector_withTimeouts,
+				Config: testResourceConnectorWithTimeouts,
 				Check: r.ComposeTestCheckFunc(
 					r.TestCheckResourceAttr("kafka-connect_connector.test_timeouts", "name", "test-with-timeouts"),
 					r.TestCheckResourceAttr("kafka-connect_connector.test_timeouts", "config.tasks.max", "1"),
-					// Verify the connector was created (if it has an ID, it was created successfully)
 					r.TestCheckResourceAttrSet("kafka-connect_connector.test_timeouts", "id"),
 				),
 			},
@@ -53,57 +63,21 @@ func TestAccConnectorWithTimeouts(t *testing.T) {
 	})
 }
 
-func testResourceConnector_initialCheck(s *terraform.State) error {
-	resourceState := s.Modules[0].Resources["kafka-connect_connector.test"]
-	if resourceState == nil {
-		return fmt.Errorf("resource not found in state")
+func testCheckTasksMax(p *schema.Provider, expected string) r.TestCheckFunc {
+	return func(*terraform.State) error {
+		client := p.Meta().(kc.HighLevelClient)
+		c, err := client.GetConnector(kc.ConnectorRequest{Name: "sqlite-sink"})
+		if err != nil {
+			return err
+		}
+		if c.Config["tasks.max"] != expected {
+			return fmt.Errorf("tasks.max should be %s, got %v: %v", expected, c.Config["tasks.max"], c.Config)
+		}
+		return nil
 	}
-
-	instanceState := resourceState.Primary
-	if instanceState == nil {
-		return fmt.Errorf("resource has no primary instance")
-	}
-
-	name := instanceState.ID
-
-	if name != instanceState.Attributes["name"] {
-		return fmt.Errorf("id doesn't match name")
-	}
-
-	client := testProvider.Meta().(kc.HighLevelClient)
-
-	c, err := client.GetConnector(kc.ConnectorRequest{Name: "sqlite-sink"})
-	if err != nil {
-		return err
-	}
-
-	tasksMax := c.Config["tasks.max"]
-	expected := "2"
-	if tasksMax != expected {
-		return fmt.Errorf("tasks.max should be %s, got %s connector not updated. \n %v", expected, tasksMax, c.Config)
-	}
-
-	return nil
 }
 
-func testResourceConnector_updateCheck(s *terraform.State) error {
-	client := testProvider.Meta().(kc.HighLevelClient)
-
-	c, err := client.GetConnector(kc.ConnectorRequest{Name: "sqlite-sink"})
-	if err != nil {
-		return err
-	}
-
-	tasksMax := c.Config["tasks.max"]
-	expected := "1"
-	if tasksMax != expected {
-		return fmt.Errorf("tasks.max should be %s, got %s connector not updated. \n %v", expected, tasksMax, c.Config)
-	}
-
-	return nil
-}
-
-const testResourceConnector_initialConfig = `
+const testResourceConnectorInitialConfig = `
 resource "kafka-connect_connector" "test" {
   name = "sqlite-sink"
 
@@ -118,7 +92,7 @@ resource "kafka-connect_connector" "test" {
 }
 `
 
-const testResourceConnector_updateConfig = `
+const testResourceConnectorUpdateConfig = `
 resource "kafka-connect_connector" "test" {
   name = "sqlite-sink"
 
@@ -134,7 +108,7 @@ resource "kafka-connect_connector" "test" {
 `
 
 // Test configuration with custom timeouts.
-const testResourceConnector_withTimeouts = `
+const testResourceConnectorWithTimeouts = `
 resource "kafka-connect_connector" "test_timeouts" {
   name = "test-with-timeouts"
 
@@ -156,124 +130,121 @@ resource "kafka-connect_connector" "test_timeouts" {
 `
 
 func TestIsRebalanceError(t *testing.T) {
-	rebalanceErr := errors.New("rebalance in progress")
-	if !isRebalanceError(rebalanceErr) {
-		t.Errorf("expected rebalance error to be detected")
-	}
+	t.Parallel()
 
-	normalErr := errors.New("connection timeout")
-	if isRebalanceError(normalErr) {
-		t.Errorf("expected normal error to not be detected as rebalance error")
+	if !connect.IsRebalanceError(errors.New("rebalance in progress")) {
+		t.Error("expected rebalance error to be detected")
+	}
+	if connect.IsRebalanceError(errors.New("connection timeout")) {
+		t.Error("expected normal error to not be detected as rebalance error")
 	}
 }
 
 func TestWithRebalanceRetry(t *testing.T) {
+	t.Parallel()
+
 	t.Run("successful operation after rebalance errors", func(t *testing.T) {
-		callCount := 0
-		operation := func() error {
-			callCount++
-			if callCount < 3 {
+		t.Parallel()
+
+		// Fail twice with a rebalance, then succeed
+		calls := 0
+		err := connect.WithRebalanceRetry(t.Context(), func() error {
+			calls++
+			if calls < 3 {
 				return errors.New("rebalance in progress")
 			}
 			return nil
-		}
-
-		err := withRebalanceRetry(t.Context(), operation, 5*time.Second)
+		}, 5*time.Second)
 		if err != nil {
 			t.Errorf("expected no error, got: %v", err)
 		}
-		if callCount != 3 {
-			t.Errorf("expected 3 calls, got %d", callCount)
+		if calls != 3 {
+			t.Errorf("expected 3 calls, got %d", calls)
 		}
 	})
 
 	t.Run("non-rebalance error should not retry", func(t *testing.T) {
-		callCount := 0
-		expectedErr := errors.New("connection timeout")
-		operation := func() error {
-			callCount++
-			return expectedErr
-		}
+		t.Parallel()
 
-		err := withRebalanceRetry(t.Context(), operation, 5*time.Second)
+		calls := 0
+		expectedErr := errors.New("connection timeout")
+		err := connect.WithRebalanceRetry(t.Context(), func() error {
+			calls++
+			return expectedErr
+		}, 5*time.Second)
 		if !errors.Is(err, expectedErr) {
 			t.Errorf("expected error %v, got: %v", expectedErr, err)
 		}
-		if callCount != 1 {
-			t.Errorf("expected 1 call, got %d", callCount)
+		if calls != 1 {
+			t.Errorf("expected 1 call, got %d", calls)
 		}
 	})
 
 	t.Run("timeout should be respected", func(t *testing.T) {
-		callCount := 0
-		operation := func() error {
-			callCount++
-			// Always return rebalance error to force timeout
-			return errors.New("rebalance in progress")
-		}
+		t.Parallel()
 
+		// Always rebalance to force the timeout
+		calls := 0
 		start := time.Now()
-		err := withRebalanceRetry(t.Context(), operation, 1*time.Second)
+		err := connect.WithRebalanceRetry(t.Context(), func() error {
+			calls++
+			return errors.New("rebalance in progress")
+		}, 1*time.Second)
 		duration := time.Since(start)
 
-		if err == nil {
-			t.Errorf("expected timeout error, got nil")
+		const expectedErr = "timed out waiting for Kafka Connect rebalance to finish: rebalance in progress"
+		if err == nil || err.Error() != expectedErr {
+			t.Errorf("expected timeout error, got: %v", err)
 		}
-		if !errors.Is(err, errors.New("rebalance in progress")) {
-			if err.Error() != "timed out waiting for Kafka Connect rebalance to finish: rebalance in progress" {
-				t.Errorf("expected timeout error message, got: %v", err)
-			}
-		}
-		// Verify timeout was respected (should be around 1s, allow generous margin for backoff and jitter)
+		// Allow margin for backoff and jitter
 		if duration < 800*time.Millisecond || duration > 2500*time.Millisecond {
-			t.Errorf("expected timeout around 1s (with margin for backoff), got %v", duration)
+			t.Errorf("expected timeout around 1s, got %v", duration)
 		}
-		if callCount < 2 {
-			t.Errorf("expected at least 2 retry attempts, got %d", callCount)
+		if calls < 2 {
+			t.Errorf("expected at least 2 attempts, got %d", calls)
 		}
 	})
 
 	t.Run("long timeout allows many retries", func(t *testing.T) {
-		callCount := 0
-		operation := func() error {
-			callCount++
-			if callCount < 5 {
+		t.Parallel()
+
+		calls := 0
+		err := connect.WithRebalanceRetry(t.Context(), func() error {
+			calls++
+			if calls < 5 {
 				return errors.New("rebalance in progress")
 			}
 			return nil
-		}
-
-		err := withRebalanceRetry(t.Context(), operation, 30*time.Second)
+		}, 30*time.Second)
 		if err != nil {
-			t.Errorf("expected no error with long timeout, got: %v", err)
+			t.Errorf("expected no error, got: %v", err)
 		}
-		if callCount != 5 {
-			t.Errorf("expected 5 calls, got %d", callCount)
+		if calls != 5 {
+			t.Errorf("expected 5 calls, got %d", calls)
 		}
 	})
 
 	t.Run("very short timeout fails quickly", func(t *testing.T) {
-		callCount := 0
-		operation := func() error {
-			callCount++
-			// Add small delay to ensure timeout is hit
+		t.Parallel()
+
+		// Make the operation outlast the timeout
+		calls := 0
+		start := time.Now()
+		err := connect.WithRebalanceRetry(t.Context(), func() error {
+			calls++
 			time.Sleep(100 * time.Millisecond)
 			return errors.New("rebalance in progress")
-		}
-
-		start := time.Now()
-		err := withRebalanceRetry(t.Context(), operation, 50*time.Millisecond)
+		}, 50*time.Millisecond)
 		duration := time.Since(start)
 
 		if err == nil {
-			t.Errorf("expected timeout error, got nil")
+			t.Error("expected timeout error, got nil")
 		}
-		// With 50ms timeout and 100ms operation, should fail on first attempt
 		if duration > 200*time.Millisecond {
 			t.Errorf("expected fast timeout, got %v", duration)
 		}
-		if callCount != 1 {
-			t.Errorf("expected 1 call with very short timeout, got %d", callCount)
+		if calls != 1 {
+			t.Errorf("expected 1 call, got %d", calls)
 		}
 	})
 }

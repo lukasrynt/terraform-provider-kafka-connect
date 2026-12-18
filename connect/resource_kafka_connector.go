@@ -2,9 +2,10 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
-	"math/rand"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -12,6 +13,18 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	kc "github.com/ricardo-ch/go-kafka-connect/v3/lib/connectors"
+)
+
+const (
+	keyName            = "name"
+	keyConfig          = "config"
+	keyConfigSensitive = "config_sensitive"
+
+	defaultTimeout    = time.Minute
+	initialBackoff    = 250 * time.Millisecond
+	maxBackoff        = 5 * time.Second
+	jitterDivisor     = 2
+	backoffMultiplier = 2
 )
 
 func kafkaConnectorResource() *schema.Resource {
@@ -24,24 +37,24 @@ func kafkaConnectorResource() *schema.Resource {
 			StateContext: setNameFromID,
 		},
 		Timeouts: &schema.ResourceTimeout{
-			Create: schema.DefaultTimeout(60 * time.Second),
-			Update: schema.DefaultTimeout(60 * time.Second),
-			Delete: schema.DefaultTimeout(60 * time.Second),
+			Create: schema.DefaultTimeout(defaultTimeout),
+			Update: schema.DefaultTimeout(defaultTimeout),
+			Delete: schema.DefaultTimeout(defaultTimeout),
 		},
 		Schema: map[string]*schema.Schema{
-			"name": {
+			keyName: {
 				Type:        schema.TypeString,
 				Required:    true,
 				ForceNew:    true,
 				Description: "The name of the connector",
 			},
-			"config": {
+			keyConfig: {
 				Type:        schema.TypeMap,
 				Optional:    true,
 				ForceNew:    false,
 				Description: "A map of string k/v attributes.",
 			},
-			"config_sensitive": {
+			keyConfigSensitive: {
 				Type:        schema.TypeMap,
 				Optional:    true,
 				ForceNew:    false,
@@ -52,10 +65,12 @@ func kafkaConnectorResource() *schema.Resource {
 	}
 }
 
-func setNameFromID(ctx context.Context, d *schema.ResourceData, meta any) ([]*schema.ResourceData, error) {
+func setNameFromID(ctx context.Context, d *schema.ResourceData, _ any) ([]*schema.ResourceData, error) {
 	connectorName := d.Id()
-	tflog.Info(ctx, "Importing connector", map[string]any{"name": connectorName})
-	d.Set("name", connectorName)
+	tflog.Info(ctx, "Importing connector", map[string]any{keyName: connectorName})
+	if err := d.Set(keyName, connectorName); err != nil {
+		return nil, err
+	}
 
 	return []*schema.ResourceData{d}, nil
 }
@@ -90,11 +105,11 @@ func connectorCreate(ctx context.Context, d *schema.ResourceData, meta any) diag
 		return diag.FromErr(err)
 	}
 
-	tflog.Info(ctx, "Created connector", map[string]any{"name": name})
-	newConfFiltered := removeSecondKeysFromFirst(connectorResponse.Config, sensitiveCache)
+	tflog.Info(ctx, "Created connector", map[string]any{keyName: name})
 	d.SetId(name)
-	d.Set("config_sensitive", sensitiveCache)
-	d.Set("config", newConfFiltered)
+	if err := setConfig(d, connectorResponse.Config, sensitiveCache); err != nil {
+		return diag.FromErr(err)
+	}
 
 	return readWithRetry(ctx, d, meta, d.Timeout(schema.TimeoutCreate))
 }
@@ -107,7 +122,7 @@ func connectorDelete(ctx context.Context, d *schema.ResourceData, meta any) diag
 		Name: name,
 	}
 
-	tflog.Info(ctx, "Deleting connector", map[string]any{"name": name})
+	tflog.Info(ctx, "Deleting connector", map[string]any{keyName: name})
 
 	err := withRebalanceRetry(ctx, func() error {
 		_, derr := c.DeleteConnector(req, true)
@@ -134,7 +149,7 @@ func connectorUpdate(ctx context.Context, d *schema.ResourceData, meta any) diag
 		return diag.Errorf("config.name is the mandatory field identical to the resource name")
 	}
 
-	tflog.Info(ctx, "Updating connector", map[string]any{"name": name})
+	tflog.Info(ctx, "Updating connector", map[string]any{keyName: name})
 	req := kc.CreateConnectorRequest{
 		ConnectorRequest: kc.ConnectorRequest{
 			Name: name,
@@ -152,10 +167,9 @@ func connectorUpdate(ctx context.Context, d *schema.ResourceData, meta any) diag
 		return diag.FromErr(err)
 	}
 
-	newConfFiltered := removeSecondKeysFromFirst(conn.Config, sensitiveCache)
-	tflog.Debug(ctx, "Updated local config", map[string]any{"name": name, "config": newConfFiltered})
-	d.Set("config", newConfFiltered)
-	d.Set("config_sensitive", sensitiveCache)
+	if err := setConfig(d, conn.Config, sensitiveCache); err != nil {
+		return diag.FromErr(err)
+	}
 
 	return readWithRetry(ctx, d, meta, d.Timeout(schema.TimeoutUpdate))
 }
@@ -167,26 +181,27 @@ func connectorRead(ctx context.Context, d *schema.ResourceData, meta any) diag.D
 func readConnector(ctx context.Context, d *schema.ResourceData, meta any) error {
 	c := meta.(kc.HighLevelClient)
 
-	sensitiveCache := mapFromRD(d, "config_sensitive")
-	name := d.Get("name").(string)
+	sensitiveCache := mapFromRD(d, keyConfigSensitive)
+	name := nameFromRD(d)
 	req := kc.ConnectorRequest{
 		Name: name,
 	}
 
-	tflog.Debug(ctx, "Reading connector", map[string]any{"name": name})
+	tflog.Debug(ctx, "Reading connector", map[string]any{keyName: name})
 	conn, err := c.GetConnector(req)
 	if err != nil {
 		return err
 	}
 
-	// we do not want the sensitive values to appear in the non-masked 'config' field
-	// use cached sensitive values to get the correct keys to remove from the newly read config
-	newConfFiltered := removeSecondKeysFromFirst(conn.Config, sensitiveCache)
-	d.Set("config_sensitive", sensitiveCache)
-	d.Set("config", newConfFiltered)
-	tflog.Debug(ctx, "Read connector config", map[string]any{"name": name, "config": newConfFiltered})
+	return setConfig(d, conn.Config, sensitiveCache)
+}
 
-	return nil
+// setConfig keeps sensitive values out of the non-masked config attribute.
+func setConfig(d *schema.ResourceData, remote, sensitive map[string]any) error {
+	return errors.Join(
+		d.Set(keyConfig, removeSecondKeysFromFirst(remote, sensitive)),
+		d.Set(keyConfigSensitive, sensitive),
+	)
 }
 
 // readWithRetry wraps the connectorRead function with retry functionality that
@@ -204,8 +219,7 @@ func readWithRetry(ctx context.Context, d *schema.ResourceData, meta any, timeou
 // to complete.
 func withRebalanceRetry(ctx context.Context, fn func() error, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	backoff := 250 * time.Millisecond
-	const maxBackoff = 5 * time.Second
+	backoff := initialBackoff
 	for {
 		err := fn()
 		if err == nil {
@@ -217,20 +231,14 @@ func withRebalanceRetry(ctx context.Context, fn func() error, timeout time.Durat
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out waiting for Kafka Connect rebalance to finish: %w", err)
 		}
-		jitter := time.Duration(rand.Int63n(int64(backoff / 2)))
-		sleep := backoff + jitter
+		sleep := backoff + rand.N(backoff/jitterDivisor)
 		tflog.Info(
 			ctx,
 			"Kafka Connect rebalance in progress, retrying",
 			map[string]any{"retry_after": sleep.String(), "error": err.Error()},
 		)
 		time.Sleep(sleep)
-		if backoff < maxBackoff {
-			backoff *= 2
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
-		}
+		backoff = min(backoff*backoffMultiplier, maxBackoff)
 	}
 }
 
@@ -252,14 +260,14 @@ func isRebalanceError(err error) bool {
 // The second is intended to preserve knowledge of which keys are sensitive information in the incoming
 // ConnectorResponse.Config.
 func configFromRD(d *schema.ResourceData) (map[string]any, map[string]any) {
-	cfg := mapFromRD(d, "config")
-	scfg := mapFromRD(d, "config_sensitive")
+	cfg := mapFromRD(d, keyConfig)
+	scfg := mapFromRD(d, keyConfigSensitive)
 	config := combineMaps(cfg, scfg)
 	return config, scfg
 }
 
 func nameFromRD(d *schema.ResourceData) string {
-	return d.Get("name").(string)
+	return d.Get(keyName).(string)
 }
 
 func mapFromRD(d *schema.ResourceData, key string) map[string]any {

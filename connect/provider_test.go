@@ -1,28 +1,33 @@
-package connect
+package connect_test
 
 import (
 	"os"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+
+	"github.com/Mongey/terraform-provider-kafka-connect/connect"
 )
 
-var testProvider = Provider()
-
-var testProviderFactories = map[string]func() (*schema.Provider, error){
-	"kafka-connect": func() (*schema.Provider, error) { return testProvider, nil },
-}
-
 func TestProvider(t *testing.T) {
-	if err := Provider().InternalValidate(); err != nil {
+	t.Parallel()
+
+	if err := connect.Provider().InternalValidate(); err != nil {
 		t.Fatalf("err: %s", err)
 	}
 }
 
+func testAccProvider() (*schema.Provider, map[string]func() (*schema.Provider, error)) {
+	p := connect.Provider()
+	return p, map[string]func() (*schema.Provider, error){
+		"kafka-connect": func() (*schema.Provider, error) { return p, nil },
+	}
+}
+
 func testAccPreCheck(t *testing.T) {
-	connectVar := "KAFKA_CONNECT_URL"
-	value := os.Getenv(connectVar)
-	if value == "" {
-		t.Fatalf("%s env var must be set", connectVar)
+	t.Helper()
+
+	if os.Getenv("KAFKA_CONNECT_URL") == "" {
+		t.Fatal("KAFKA_CONNECT_URL env var must be set")
 	}
 }

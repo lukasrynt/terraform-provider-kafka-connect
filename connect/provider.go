@@ -76,32 +76,29 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData) (any, diag.D
 		c.SetBasicAuth(user, pass)
 	}
 
-	tls_root_ca_file := d.Get("tls_root_ca_file").(string)
-	if tls_root_ca_file != "" {
-		resty.SetRootCertificate(tls_root_ca_file)
+	tlsRootCAFile := d.Get("tls_root_ca_file").(string)
+	if tlsRootCAFile != "" {
+		resty.SetRootCertificate(tlsRootCAFile)
 	}
 
 	crt := d.Get("tls_auth_crt").(string)
 	key := d.Get("tls_auth_key").(string)
-	is_insecure := d.Get("tls_auth_is_insecure").(bool)
-	tflog.Info(ctx, "Initializing Kafka Connect client", map[string]any{"url": addr, "tls_insecure": is_insecure})
+	isInsecure := d.Get("tls_auth_is_insecure").(bool)
+	tflog.Info(ctx, "Initializing Kafka Connect client", map[string]any{"url": addr, "tls_insecure": isInsecure})
 
 	if crt != "" && key != "" {
 		cert, err := tls.LoadX509KeyPair(crt, key)
 		if err != nil {
 			return nil, diag.Errorf("loading TLS client key pair: %s", err)
 		}
-		if is_insecure {
+		if isInsecure {
 			c.SetInsecureSSL()
 		}
 		c.SetClientCertificates(cert)
 	}
 
-	headers := d.Get("headers").(map[string]any)
-	if headers != nil {
-		for k, v := range headers {
-			c.SetHeader(k, v.(string))
-		}
+	for k, v := range d.Get("headers").(map[string]any) {
+		c.SetHeader(k, v.(string))
 	}
 
 	return c, nil
