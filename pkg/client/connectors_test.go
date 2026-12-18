@@ -55,8 +55,8 @@ func TestGetConnector(t *testing.T) {
 		})
 
 		_, err := c.GetConnector(t.Context(), "sink")
-		var apiErr *client.APIError
-		if !errors.As(err, &apiErr) {
+		apiErr, ok := errors.AsType[*client.APIError](err)
+		if !ok {
 			t.Fatalf("expected APIError, got: %v", err)
 		}
 		if apiErr.StatusCode != http.StatusInternalServerError || apiErr.Message != "boom" {
