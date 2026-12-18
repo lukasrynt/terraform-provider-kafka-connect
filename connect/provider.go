@@ -3,8 +3,8 @@ package connect
 import (
 	"context"
 	"crypto/tls"
-	"log"
 
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"gopkg.in/resty.v1"
@@ -13,7 +13,6 @@ import (
 )
 
 func Provider() *schema.Provider {
-	log.Printf("[INFO] Creating Provider")
 	provider := schema.Provider{
 		Schema: map[string]*schema.Schema{
 			"url": {
@@ -66,12 +65,10 @@ func Provider() *schema.Provider {
 			"kafka-connect_connector": kafkaConnectorResource(),
 		},
 	}
-	log.Printf("[INFO] Created provider: %v", provider)
 	return &provider
 }
 
 func providerConfigure(ctx context.Context, d *schema.ResourceData) (interface{}, diag.Diagnostics) {
-	log.Printf("[INFO] Initializing KafkaConnect client")
 	addr := d.Get("url").(string)
 	c := kc.NewClient(addr)
 	user := d.Get("basic_auth_username").(string)
@@ -88,19 +85,17 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData) (interface{}
 	crt := d.Get("tls_auth_crt").(string)
 	key := d.Get("tls_auth_key").(string)
 	is_insecure := d.Get("tls_auth_is_insecure").(bool)
-	log.Printf("[INFO]Cert : %s\nKey: %s", crt, key)
-	log.Printf("[INFO]SSl connection is insecure : %t", is_insecure)
+	tflog.Info(ctx, "Initializing Kafka Connect client", map[string]any{"url": addr, "tls_insecure": is_insecure})
 
 	if crt != "" && key != "" {
 		cert, err := tls.LoadX509KeyPair(crt, key)
 		if err != nil {
-			log.Fatalf("client: loadkeys: %s", err)
-		} else {
-			if is_insecure {
-				c.SetInsecureSSL()
-			}
-			c.SetClientCertificates(cert)
+			return nil, diag.Errorf("loading TLS client key pair: %s", err)
 		}
+		if is_insecure {
+			c.SetInsecureSSL()
+		}
+		c.SetClientCertificates(cert)
 	}
 
 	headers := d.Get("headers").(map[string]interface{})

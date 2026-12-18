@@ -1,25 +1,26 @@
 package connect
 
 import (
-	"errors"
+	"context"
 	"fmt"
-	"log"
 	"math/rand"
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	kc "github.com/ricardo-ch/go-kafka-connect/v3/lib/connectors"
 )
 
 func kafkaConnectorResource() *schema.Resource {
 	return &schema.Resource{
-		Create: connectorCreate,
-		Read:   connectorRead,
-		Update: connectorUpdate,
-		Delete: connectorDelete,
+		CreateContext: connectorCreate,
+		ReadContext:   connectorRead,
+		UpdateContext: connectorUpdate,
+		DeleteContext: connectorDelete,
 		Importer: &schema.ResourceImporter{
-			State: setNameFromID,
+			StateContext: setNameFromID,
 		},
 		Timeouts: &schema.ResourceTimeout{
 			Create: schema.DefaultTimeout(60 * time.Second),
@@ -50,24 +51,23 @@ func kafkaConnectorResource() *schema.Resource {
 	}
 }
 
-func setNameFromID(d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
-
+func setNameFromID(ctx context.Context, d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
 	connectorName := d.Id()
-	log.Printf("Import connector with name: %s", connectorName)
+	tflog.Info(ctx, "Importing connector", map[string]any{"name": connectorName})
 	d.Set("name", connectorName)
 
 	return []*schema.ResourceData{d}, nil
 }
 
-func connectorCreate(d *schema.ResourceData, meta interface{}) error {
+func connectorCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	c := meta.(kc.HighLevelClient)
 	name := nameFromRD(d)
 
 	config, sensitiveCache := configFromRD(d)
 	if n, ok := config["name"]; ok && n != name {
-		return errors.New("config.name must be identical to the resource name")
+		return diag.Errorf("config.name must be identical to the resource name")
 	} else if !ok {
-		return errors.New("config.name is the mandatory field identical to the resource name")
+		return diag.Errorf("config.name is the mandatory field identical to the resource name")
 	}
 
 	req := kc.CreateConnectorRequest{
@@ -80,29 +80,25 @@ func connectorCreate(d *schema.ResourceData, meta interface{}) error {
 	// Use retry logic for CreateConnector to handle race conditions
 	// where connector is created but GetConnector returns 409 if called too quickly
 	var connectorResponse kc.ConnectorResponse
-	err := withRebalanceRetry(func() error {
+	err := withRebalanceRetry(ctx, func() error {
 		var createErr error
 		connectorResponse, createErr = c.CreateConnector(req, true)
 		return createErr
 	}, d.Timeout(schema.TimeoutCreate))
-
-	fmt.Printf("[INFO] Created the connector %v\n", connectorResponse)
-
-	if err == nil {
-		newConfFiltered := removeSecondKeysFromFirst(connectorResponse.Config, sensitiveCache)
-		d.SetId(name)
-		d.Set("config_sensitive", sensitiveCache)
-		d.Set("config", newConfFiltered)
-	}
-
 	if err != nil {
-		return err
+		return diag.FromErr(err)
 	}
 
-	return readWithRetry(d, meta, d.Timeout(schema.TimeoutCreate))
+	tflog.Info(ctx, "Created connector", map[string]any{"name": name})
+	newConfFiltered := removeSecondKeysFromFirst(connectorResponse.Config, sensitiveCache)
+	d.SetId(name)
+	d.Set("config_sensitive", sensitiveCache)
+	d.Set("config", newConfFiltered)
+
+	return readWithRetry(ctx, d, meta, d.Timeout(schema.TimeoutCreate))
 }
 
-func connectorDelete(d *schema.ResourceData, meta interface{}) error {
+func connectorDelete(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	c := meta.(kc.HighLevelClient)
 
 	name := nameFromRD(d)
@@ -110,14 +106,14 @@ func connectorDelete(d *schema.ResourceData, meta interface{}) error {
 		Name: name,
 	}
 
-	fmt.Printf("[INFO] Deleting the connector %s\n", name)
+	tflog.Info(ctx, "Deleting connector", map[string]any{"name": name})
 
-	err := withRebalanceRetry(func() error {
+	err := withRebalanceRetry(ctx, func() error {
 		_, derr := c.DeleteConnector(req, true)
 		return derr
 	}, d.Timeout(schema.TimeoutDelete))
 	if err != nil {
-		return err
+		return diag.FromErr(err)
 	}
 
 	d.SetId("")
@@ -125,19 +121,19 @@ func connectorDelete(d *schema.ResourceData, meta interface{}) error {
 	return nil
 }
 
-func connectorUpdate(d *schema.ResourceData, meta interface{}) error {
+func connectorUpdate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	c := meta.(kc.HighLevelClient)
 
 	name := nameFromRD(d)
 
 	config, sensitiveCache := configFromRD(d)
 	if n, ok := config["name"]; ok && n != name {
-		return errors.New("config.name must be identical to the resource name")
+		return diag.Errorf("config.name must be identical to the resource name")
 	} else if !ok {
-		return errors.New("config.name is the mandatory field identical to the resource name")
+		return diag.Errorf("config.name is the mandatory field identical to the resource name")
 	}
 
-	log.Printf("[INFO] Requesting update to connector %v", name)
+	tflog.Info(ctx, "Updating connector", map[string]any{"name": name})
 	req := kc.CreateConnectorRequest{
 		ConnectorRequest: kc.ConnectorRequest{
 			Name: name,
@@ -145,44 +141,39 @@ func connectorUpdate(d *schema.ResourceData, meta interface{}) error {
 		Config: config,
 	}
 
-	log.Printf("[INFO] Looking for %s", name)
 	var conn kc.ConnectorResponse
 	var err error
-	err = withRebalanceRetry(func() error {
+	err = withRebalanceRetry(ctx, func() error {
 		conn, err = c.UpdateConnector(req, true)
 		return err
 	}, d.Timeout(schema.TimeoutUpdate))
-
-	if err == nil {
-		newConfFiltered := removeSecondKeysFromFirst(conn.Config, sensitiveCache)
-		//log.Printf("[INFO] Full config received from update is: %v", conn.Config)
-		log.Printf("[INFO] Local config nonsensitive updated to: %v", newConfFiltered)
-		//log.Printf("[INFO] Local config_sensitive updated to:  %v", sensitiveCache)
-		d.Set("config", newConfFiltered)
-		d.Set("config_sensitive", sensitiveCache)
-	}
-
 	if err != nil {
-		return err
+		return diag.FromErr(err)
 	}
 
-	return readWithRetry(d, meta, d.Timeout(schema.TimeoutUpdate))
+	newConfFiltered := removeSecondKeysFromFirst(conn.Config, sensitiveCache)
+	tflog.Debug(ctx, "Updated local config", map[string]any{"name": name, "config": newConfFiltered})
+	d.Set("config", newConfFiltered)
+	d.Set("config_sensitive", sensitiveCache)
+
+	return readWithRetry(ctx, d, meta, d.Timeout(schema.TimeoutUpdate))
 }
 
-func connectorRead(d *schema.ResourceData, meta interface{}) error {
+func connectorRead(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	return diag.FromErr(readConnector(ctx, d, meta))
+}
+
+func readConnector(ctx context.Context, d *schema.ResourceData, meta interface{}) error {
 	c := meta.(kc.HighLevelClient)
 
-	config, sensitiveCache := configFromRD(d)
+	sensitiveCache := mapFromRD(d, "config_sensitive")
 	name := d.Get("name").(string)
 	req := kc.ConnectorRequest{
 		Name: name,
 	}
 
-	log.Printf("[INFO] Attempting to read remote data for connector %s", name)
-	log.Printf("[INFO] Current local config nonsensitive values are: %v", config)
-	//log.Printf("[INFO] Current local config_sensitive values are: %v", sensitiveCache)
+	tflog.Debug(ctx, "Reading connector", map[string]any{"name": name})
 	conn, err := c.GetConnector(req)
-
 	if err != nil {
 		return err
 	}
@@ -192,8 +183,7 @@ func connectorRead(d *schema.ResourceData, meta interface{}) error {
 	newConfFiltered := removeSecondKeysFromFirst(conn.Config, sensitiveCache)
 	d.Set("config_sensitive", sensitiveCache)
 	d.Set("config", newConfFiltered)
-	log.Printf("[INFO] Local config nonsensitive data updated to %v", newConfFiltered)
-	//log.Printf("[INFO] Local config_sensitive data updated to %v", sensitiveCache)
+	tflog.Debug(ctx, "Read connector config", map[string]any{"name": name, "config": newConfFiltered})
 
 	return nil
 }
@@ -201,17 +191,17 @@ func connectorRead(d *schema.ResourceData, meta interface{}) error {
 // readWithRetry wraps the connectorRead function with retry functionality that
 // will attempt to read the connector again if a rebalance operation is
 // detected.
-func readWithRetry(d *schema.ResourceData, meta interface{}, timeout time.Duration) error {
-	return withRebalanceRetry(func() error {
-		return connectorRead(d, meta)
-	}, timeout)
+func readWithRetry(ctx context.Context, d *schema.ResourceData, meta interface{}, timeout time.Duration) diag.Diagnostics {
+	return diag.FromErr(withRebalanceRetry(ctx, func() error {
+		return readConnector(ctx, d, meta)
+	}, timeout))
 }
 
 // withRebalanceRetry executes the provided function with exponential backoff
 // retry logic specifically designed to handle Kafka Connect rebalancing
 // scenarios. The timeout parameter specifies how long to wait for rebalancing
 // to complete.
-func withRebalanceRetry(fn func() error, timeout time.Duration) error {
+func withRebalanceRetry(ctx context.Context, fn func() error, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	backoff := 250 * time.Millisecond
 	const maxBackoff = 5 * time.Second
@@ -228,7 +218,7 @@ func withRebalanceRetry(fn func() error, timeout time.Duration) error {
 		}
 		jitter := time.Duration(rand.Int63n(int64(backoff / 2)))
 		sleep := backoff + jitter
-		log.Printf("[INFO] Connect rebalance in progress; retrying after %.2fs ... (%v)", sleep.Seconds(), err)
+		tflog.Info(ctx, "Kafka Connect rebalance in progress, retrying", map[string]any{"retry_after": sleep.String(), "error": err.Error()})
 		time.Sleep(sleep)
 		if backoff < maxBackoff {
 			backoff *= 2

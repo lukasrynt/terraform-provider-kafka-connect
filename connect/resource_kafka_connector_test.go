@@ -178,7 +178,7 @@ func TestWithRebalanceRetry(t *testing.T) {
 			return nil
 		}
 
-		err := withRebalanceRetry(operation, 5*time.Second)
+		err := withRebalanceRetry(t.Context(), operation, 5*time.Second)
 		if err != nil {
 			t.Errorf("expected no error, got: %v", err)
 		}
@@ -195,7 +195,7 @@ func TestWithRebalanceRetry(t *testing.T) {
 			return expectedErr
 		}
 
-		err := withRebalanceRetry(operation, 5*time.Second)
+		err := withRebalanceRetry(t.Context(), operation, 5*time.Second)
 		if err != expectedErr {
 			t.Errorf("expected error %v, got: %v", expectedErr, err)
 		}
@@ -213,7 +213,7 @@ func TestWithRebalanceRetry(t *testing.T) {
 		}
 
 		start := time.Now()
-		err := withRebalanceRetry(operation, 1*time.Second)
+		err := withRebalanceRetry(t.Context(), operation, 1*time.Second)
 		duration := time.Since(start)
 
 		if err == nil {
@@ -243,7 +243,7 @@ func TestWithRebalanceRetry(t *testing.T) {
 			return nil
 		}
 
-		err := withRebalanceRetry(operation, 30*time.Second)
+		err := withRebalanceRetry(t.Context(), operation, 30*time.Second)
 		if err != nil {
 			t.Errorf("expected no error with long timeout, got: %v", err)
 		}
@@ -262,7 +262,7 @@ func TestWithRebalanceRetry(t *testing.T) {
 		}
 
 		start := time.Now()
-		err := withRebalanceRetry(operation, 50*time.Millisecond)
+		err := withRebalanceRetry(t.Context(), operation, 50*time.Millisecond)
 		duration := time.Since(start)
 
 		if err == nil {
