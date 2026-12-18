@@ -1,0 +1,272 @@
+package client_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Mongey/terraform-provider-kafka-connect/pkg/client"
+)
+
+func TestGetConnector(t *testing.T) {
+	t.Parallel()
+
+	t.Run("decodes response", func(t *testing.T) {
+		t.Parallel()
+
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			assertRequest(t, r, http.MethodGet, "/connectors/my sink")
+			_, _ = w.Write([]byte(`{"name":"my sink","config":{"tasks.max":"1"},"tasks":[]}`))
+		})
+
+		conn, err := c.GetConnector(t.Context(), "my sink")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if conn.Name != "my sink" || conn.Config["tasks.max"] != "1" {
+			t.Errorf("unexpected connector: %+v", conn)
+		}
+	})
+
+	t.Run("maps not found to ErrNotFound", func(t *testing.T) {
+		t.Parallel()
+
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		_, err := c.GetConnector(t.Context(), "missing")
+		if !errors.Is(err, client.ErrNotFound) {
+			t.Errorf("expected ErrNotFound, got: %v", err)
+		}
+	})
+
+	t.Run("maps error response to APIError", func(t *testing.T) {
+		t.Parallel()
+
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error_code":500,"message":"boom"}`))
+		})
+
+		_, err := c.GetConnector(t.Context(), "sink")
+		var apiErr *client.APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected APIError, got: %v", err)
+		}
+		if apiErr.StatusCode != http.StatusInternalServerError || apiErr.Message != "boom" {
+			t.Errorf("unexpected APIError: %+v", apiErr)
+		}
+	})
+
+	t.Run("retries rebalance conflicts", func(t *testing.T) {
+		t.Parallel()
+
+		// Conflict twice, then succeed
+		var calls atomic.Int32
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			if calls.Add(1) < 3 {
+				writeRebalance(w)
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"sink","config":{}}`))
+		})
+
+		if _, err := c.GetConnector(t.Context(), "sink"); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if calls.Load() != 3 {
+			t.Errorf("expected 3 calls, got %d", calls.Load())
+		}
+	})
+
+	t.Run("stops retrying when context is done", func(t *testing.T) {
+		t.Parallel()
+
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			writeRebalance(w)
+		})
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := c.GetConnector(ctx, "sink")
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("expected deadline exceeded, got: %v", err)
+		}
+		// Allow margin for the request in flight
+		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+			t.Errorf("expected return around 1s, got %v", elapsed)
+		}
+	})
+}
+
+func TestCreateConnector(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sends connector with auth and headers", func(t *testing.T) {
+		t.Parallel()
+
+		c := client.New(client.Config{
+			URL:      newTestServer(t, assertCreateRequest(t)),
+			Username: "user",
+			Password: "pass",
+			Headers:  map[string]string{"X-Team": "logging"},
+		})
+
+		err := c.CreateConnector(t.Context(), client.Connector{Name: "sink", Config: map[string]any{"name": "sink"}})
+		if err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("waits until connector is served", func(t *testing.T) {
+		t.Parallel()
+
+		// Serve 404 on the first read after create
+		var gets atomic.Int32
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				w.WriteHeader(http.StatusCreated)
+				return
+			}
+			if gets.Add(1) == 1 {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"sink","config":{}}`))
+		})
+
+		if err := c.CreateConnector(t.Context(), client.Connector{Name: "sink"}); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if gets.Load() != 2 {
+			t.Errorf("expected 2 reads, got %d", gets.Load())
+		}
+	})
+}
+
+func TestUpdateConnector(t *testing.T) {
+	t.Parallel()
+
+	// Serve the old config on the first read after update
+	var gets atomic.Int32
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			assertRequest(t, r, http.MethodPut, "/connectors/sink/config")
+			return
+		}
+		if gets.Add(1) == 1 {
+			_, _ = w.Write([]byte(`{"name":"sink","config":{"tasks.max":"1","old":"x"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"name":"sink","config":{"tasks.max":"2"}}`))
+	})
+
+	if err := c.UpdateConnector(t.Context(), "sink", map[string]any{"tasks.max": 2}); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if gets.Load() != 2 {
+		t.Errorf("expected 2 reads, got %d", gets.Load())
+	}
+}
+
+func TestDeleteConnector(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits until connector is gone", func(t *testing.T) {
+		t.Parallel()
+
+		// Serve the connector on the first read after delete
+		var gets atomic.Int32
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				assertRequest(t, r, http.MethodDelete, "/connectors/sink")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if gets.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"name":"sink","config":{}}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		if err := c.DeleteConnector(t.Context(), "sink"); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if gets.Load() != 2 {
+			t.Errorf("expected 2 reads, got %d", gets.Load())
+		}
+	})
+
+	t.Run("succeeds for missing connector", func(t *testing.T) {
+		t.Parallel()
+
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		if err := c.DeleteConnector(t.Context(), "missing"); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+}
+
+func assertCreateRequest(t *testing.T) http.HandlerFunc {
+	t.Helper()
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"name":"sink","config":{"name":"sink"}}`))
+			return
+		}
+
+		assertRequest(t, r, http.MethodPost, "/connectors")
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "user" || pass != "pass" {
+			t.Errorf("unexpected basic auth %q %q", user, pass)
+		}
+		if r.Header.Get("X-Team") != "logging" {
+			t.Error("missing custom header")
+		}
+		var conn client.Connector
+		if err := json.NewDecoder(r.Body).Decode(&conn); err != nil || conn.Name != "sink" {
+			t.Errorf("unexpected body %+v: %v", conn, err)
+		}
+		w.WriteHeader(http.StatusCreated)
+	}
+}
+
+func assertRequest(t *testing.T, r *http.Request, method, path string) {
+	t.Helper()
+
+	if r.Method != method || r.URL.Path != path {
+		t.Errorf("expected %s %s, got %s %s", method, path, r.Method, r.URL.Path)
+	}
+}
+
+func writeRebalance(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusConflict)
+	_, _ = w.Write([]byte(`{"error_code":409,"message":"rebalance is expected"}`))
+}
+
+func newTestClient(t *testing.T, handler http.HandlerFunc) *client.Client {
+	t.Helper()
+
+	return client.New(client.Config{URL: newTestServer(t, handler)})
+}
+
+func newTestServer(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
