@@ -6,7 +6,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 
-	"github.com/Mongey/terraform-provider-kafka-connect/connect"
+	"github.com/Mongey/terraform-provider-kafka-connect/pkg/connect"
 )
 
 func TestProvider(t *testing.T) {

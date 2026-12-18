@@ -11,7 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	kc "github.com/ricardo-ch/go-kafka-connect/v3/lib/connectors"
 
-	"github.com/Mongey/terraform-provider-kafka-connect/connect"
+	"github.com/Mongey/terraform-provider-kafka-connect/pkg/connect"
 )
 
 func TestAccConnectorConfigUpdate(t *testing.T) {

@@ -3,7 +3,7 @@ package main
 import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/plugin"
 
-	c "github.com/Mongey/terraform-provider-kafka-connect/connect"
+	c "github.com/Mongey/terraform-provider-kafka-connect/pkg/connect"
 )
 
 func main() {
