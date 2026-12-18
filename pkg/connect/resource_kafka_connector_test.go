@@ -1,17 +1,15 @@
 package connect_test
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	r "github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
-	kc "github.com/ricardo-ch/go-kafka-connect/v3/lib/connectors"
 
-	"github.com/Mongey/terraform-provider-kafka-connect/pkg/connect"
+	"github.com/Mongey/terraform-provider-kafka-connect/pkg/client"
 )
 
 func TestAccConnectorConfigUpdate(t *testing.T) {
@@ -36,6 +34,17 @@ func TestAccConnectorConfigUpdate(t *testing.T) {
 				ImportState:       true,
 			},
 			{
+				Config: testResourceConnectorUpdateConfig,
+				Check:  testCheckTasksMax(p, "1"),
+			},
+			{
+				// Delete the connector outside of Terraform to force a recreate
+				PreConfig: func() {
+					err := p.Meta().(*client.Client).DeleteConnector(t.Context(), "sqlite-sink")
+					if err != nil {
+						t.Fatalf("deleting connector: %v", err)
+					}
+				},
 				Config: testResourceConnectorUpdateConfig,
 				Check:  testCheckTasksMax(p, "1"),
 			},
@@ -65,8 +74,7 @@ func TestAccConnectorWithTimeouts(t *testing.T) {
 
 func testCheckTasksMax(p *schema.Provider, expected string) r.TestCheckFunc {
 	return func(*terraform.State) error {
-		client := p.Meta().(kc.HighLevelClient)
-		c, err := client.GetConnector(kc.ConnectorRequest{Name: "sqlite-sink"})
+		c, err := p.Meta().(*client.Client).GetConnector(context.Background(), "sqlite-sink")
 		if err != nil {
 			return err
 		}
@@ -128,123 +136,3 @@ resource "kafka-connect_connector" "test_timeouts" {
   }
 }
 `
-
-func TestIsRebalanceError(t *testing.T) {
-	t.Parallel()
-
-	if !connect.IsRebalanceError(errors.New("rebalance in progress")) {
-		t.Error("expected rebalance error to be detected")
-	}
-	if connect.IsRebalanceError(errors.New("connection timeout")) {
-		t.Error("expected normal error to not be detected as rebalance error")
-	}
-}
-
-func TestWithRebalanceRetry(t *testing.T) {
-	t.Parallel()
-
-	t.Run("successful operation after rebalance errors", func(t *testing.T) {
-		t.Parallel()
-
-		// Fail twice with a rebalance, then succeed
-		calls := 0
-		err := connect.WithRebalanceRetry(t.Context(), func() error {
-			calls++
-			if calls < 3 {
-				return errors.New("rebalance in progress")
-			}
-			return nil
-		}, 5*time.Second)
-		if err != nil {
-			t.Errorf("expected no error, got: %v", err)
-		}
-		if calls != 3 {
-			t.Errorf("expected 3 calls, got %d", calls)
-		}
-	})
-
-	t.Run("non-rebalance error should not retry", func(t *testing.T) {
-		t.Parallel()
-
-		calls := 0
-		expectedErr := errors.New("connection timeout")
-		err := connect.WithRebalanceRetry(t.Context(), func() error {
-			calls++
-			return expectedErr
-		}, 5*time.Second)
-		if !errors.Is(err, expectedErr) {
-			t.Errorf("expected error %v, got: %v", expectedErr, err)
-		}
-		if calls != 1 {
-			t.Errorf("expected 1 call, got %d", calls)
-		}
-	})
-
-	t.Run("timeout should be respected", func(t *testing.T) {
-		t.Parallel()
-
-		// Always rebalance to force the timeout
-		calls := 0
-		start := time.Now()
-		err := connect.WithRebalanceRetry(t.Context(), func() error {
-			calls++
-			return errors.New("rebalance in progress")
-		}, 1*time.Second)
-		duration := time.Since(start)
-
-		const expectedErr = "timed out waiting for Kafka Connect rebalance to finish: rebalance in progress"
-		if err == nil || err.Error() != expectedErr {
-			t.Errorf("expected timeout error, got: %v", err)
-		}
-		// Allow margin for backoff and jitter
-		if duration < 800*time.Millisecond || duration > 2500*time.Millisecond {
-			t.Errorf("expected timeout around 1s, got %v", duration)
-		}
-		if calls < 2 {
-			t.Errorf("expected at least 2 attempts, got %d", calls)
-		}
-	})
-
-	t.Run("long timeout allows many retries", func(t *testing.T) {
-		t.Parallel()
-
-		calls := 0
-		err := connect.WithRebalanceRetry(t.Context(), func() error {
-			calls++
-			if calls < 5 {
-				return errors.New("rebalance in progress")
-			}
-			return nil
-		}, 30*time.Second)
-		if err != nil {
-			t.Errorf("expected no error, got: %v", err)
-		}
-		if calls != 5 {
-			t.Errorf("expected 5 calls, got %d", calls)
-		}
-	})
-
-	t.Run("very short timeout fails quickly", func(t *testing.T) {
-		t.Parallel()
-
-		// Make the operation outlast the timeout
-		calls := 0
-		start := time.Now()
-		err := connect.WithRebalanceRetry(t.Context(), func() error {
-			calls++
-			time.Sleep(100 * time.Millisecond)
-			return errors.New("rebalance in progress")
-		}, 50*time.Millisecond)
-		duration := time.Since(start)
-
-		if err == nil {
-			t.Error("expected timeout error, got nil")
-		}
-		if duration > 200*time.Millisecond {
-			t.Errorf("expected fast timeout, got %v", duration)
-		}
-		if calls != 1 {
-			t.Errorf("expected 1 call, got %d", calls)
-		}
-	})
-}

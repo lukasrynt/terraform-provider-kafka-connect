@@ -3,12 +3,16 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"os"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
-	kc "github.com/ricardo-ch/go-kafka-connect/v3/lib/connectors"
-	"gopkg.in/resty.v1"
+
+	"github.com/Mongey/terraform-provider-kafka-connect/pkg/client"
 )
 
 func Provider() *schema.Provider {
@@ -68,38 +72,59 @@ func Provider() *schema.Provider {
 }
 
 func providerConfigure(ctx context.Context, d *schema.ResourceData) (any, diag.Diagnostics) {
-	addr := d.Get("url").(string)
-	c := kc.NewClient(addr)
+	tlsConfig, err := newTLSConfig(d)
+	if err != nil {
+		return nil, diag.FromErr(err)
+	}
+
+	cfg := client.Config{
+		URL:     d.Get("url").(string),
+		Headers: map[string]string{},
+		TLS:     tlsConfig,
+	}
 	user := d.Get("basic_auth_username").(string)
 	pass := d.Get("basic_auth_password").(string)
 	if user != "" && pass != "" {
-		c.SetBasicAuth(user, pass)
+		cfg.Username, cfg.Password = user, pass
+	}
+	for k, v := range d.Get("headers").(map[string]any) {
+		cfg.Headers[k] = v.(string)
 	}
 
-	tlsRootCAFile := d.Get("tls_root_ca_file").(string)
-	if tlsRootCAFile != "" {
-		resty.SetRootCertificate(tlsRootCAFile)
+	tflog.Info(ctx, "Initializing Kafka Connect client", map[string]any{
+		"url":          cfg.URL,
+		"tls_insecure": tlsConfig.InsecureSkipVerify,
+	})
+	return client.New(cfg), nil
+}
+
+func newTLSConfig(d *schema.ResourceData) (*tls.Config, error) {
+	cfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		//nolint:gosec // Skipping verification is an explicit opt-in of the provider user.
+		InsecureSkipVerify: d.Get("tls_auth_is_insecure").(bool),
+	}
+
+	if caFile := d.Get("tls_root_ca_file").(string); caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading TLS root CA file: %w", err)
+		}
+		cfg.RootCAs = x509.NewCertPool()
+		if !cfg.RootCAs.AppendCertsFromPEM(pem) {
+			return nil, errors.New("no certificates found in TLS root CA file")
+		}
 	}
 
 	crt := d.Get("tls_auth_crt").(string)
 	key := d.Get("tls_auth_key").(string)
-	isInsecure := d.Get("tls_auth_is_insecure").(bool)
-	tflog.Info(ctx, "Initializing Kafka Connect client", map[string]any{"url": addr, "tls_insecure": isInsecure})
-
-	if crt != "" && key != "" {
-		cert, err := tls.LoadX509KeyPair(crt, key)
-		if err != nil {
-			return nil, diag.Errorf("loading TLS client key pair: %s", err)
-		}
-		if isInsecure {
-			c.SetInsecureSSL()
-		}
-		c.SetClientCertificates(cert)
+	if crt == "" || key == "" {
+		return cfg, nil
 	}
-
-	for k, v := range d.Get("headers").(map[string]any) {
-		c.SetHeader(k, v.(string))
+	cert, err := tls.LoadX509KeyPair(crt, key)
+	if err != nil {
+		return nil, fmt.Errorf("loading TLS client key pair: %w", err)
 	}
-
-	return c, nil
+	cfg.Certificates = []tls.Certificate{cert}
+	return cfg, nil
 }
