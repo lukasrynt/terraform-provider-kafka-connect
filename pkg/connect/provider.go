@@ -12,7 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 
-	"github.com/Mongey/terraform-provider-kafka-connect/pkg/client"
+	"github.com/lukasrynt/terraform-provider-kafka-connect/pkg/client"
 )
 
 func Provider() *schema.Provider {

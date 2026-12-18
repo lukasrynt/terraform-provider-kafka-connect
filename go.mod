@@ -1,4 +1,4 @@
-module github.com/Mongey/terraform-provider-kafka-connect
+module github.com/lukasrynt/terraform-provider-kafka-connect
 
 go 1.26.11
 

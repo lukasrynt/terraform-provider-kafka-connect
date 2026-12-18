@@ -8,7 +8,7 @@ formatters:
   enable: [goimports, golines, gci, gofmt]
   settings:
     goimports:
-      local-prefixes: [github.com/Mongey/terraform-provider-kafka-connect]
+      local-prefixes: [github.com/lukasrynt/terraform-provider-kafka-connect]
     gci:
       sections: [standard, default, localmodule]
     golines:

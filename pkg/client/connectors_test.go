@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Mongey/terraform-provider-kafka-connect/pkg/client"
+	"github.com/lukasrynt/terraform-provider-kafka-connect/pkg/client"
 )
 
 func TestGetConnector(t *testing.T) {
