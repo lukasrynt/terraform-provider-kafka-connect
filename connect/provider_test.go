@@ -7,14 +7,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
-var testProvider *schema.Provider
-var testProviders map[string]*schema.Provider
+var testProvider = Provider()
 
-func init() {
-	testProvider = Provider()
-	testProviders = map[string]*schema.Provider{
-		"kafka-connect": testProvider,
-	}
+var testProviderFactories = map[string]func() (*schema.Provider, error){
+	"kafka-connect": func() (*schema.Provider, error) { return testProvider, nil },
 }
 
 func TestProvider(t *testing.T) {

@@ -13,8 +13,8 @@ import (
 
 func TestAccConnectorConfigUpdate(t *testing.T) {
 	r.Test(t, r.TestCase{
-		PreCheck:  func() { testAccPreCheck(t) },
-		Providers: testProviders,
+		PreCheck:          func() { testAccPreCheck(t) },
+		ProviderFactories: testProviderFactories,
 		Steps: []r.TestStep{
 			{
 				Config: testResourceConnector_initialConfig,
@@ -37,8 +37,8 @@ func TestAccConnectorConfigUpdate(t *testing.T) {
 // TestAccConnectorWithTimeouts tests that custom timeouts are properly accepted
 func TestAccConnectorWithTimeouts(t *testing.T) {
 	r.Test(t, r.TestCase{
-		PreCheck:  func() { testAccPreCheck(t) },
-		Providers: testProviders,
+		PreCheck:          func() { testAccPreCheck(t) },
+		ProviderFactories: testProviderFactories,
 		Steps: []r.TestStep{
 			{
 				Config: testResourceConnector_withTimeouts,
