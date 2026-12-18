@@ -6,8 +6,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"strings"
 
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -19,10 +22,12 @@ func Provider() *schema.Provider {
 	provider := schema.Provider{
 		Schema: map[string]*schema.Schema{
 			"url": {
-				Description: "Kafka Connect REST API URL, e.g. `http://localhost:8083`. Can be set with `KAFKA_CONNECT_URL`.",
-				Type:        schema.TypeString,
-				Optional:    true,
-				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_URL", ""),
+				Description: "Kafka Connect base URL without `/connectors`, e.g. `http://localhost:8083`. " +
+					"Can be set with `KAFKA_CONNECT_URL`.",
+				Type:             schema.TypeString,
+				Required:         true,
+				DefaultFunc:      schema.EnvDefaultFunc("KAFKA_CONNECT_URL", nil),
+				ValidateDiagFunc: validateURL,
 			},
 			"basic_auth_username": {
 				Description: "Basic auth username. Can be set with `KAFKA_CONNECT_BASIC_AUTH_USERNAME`.",
@@ -78,6 +83,24 @@ func Provider() *schema.Provider {
 		},
 	}
 	return &provider
+}
+
+func validateURL(v any, _ cty.Path) diag.Diagnostics {
+	raw := v.(string)
+	u, err := url.Parse(raw)
+	if err != nil {
+		return diag.Errorf("url %q is not a valid URL: %s", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return diag.Errorf("url %q must use http or https", raw)
+	}
+	if u.Host == "" {
+		return diag.Errorf("url %q has no host", raw)
+	}
+	if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/connectors") {
+		return diag.Errorf("url %q must be the base URL of Kafka Connect, without /connectors", raw)
+	}
+	return nil
 }
 
 func providerConfigure(ctx context.Context, d *schema.ResourceData) (any, diag.Diagnostics) {
