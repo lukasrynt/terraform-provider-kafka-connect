@@ -30,7 +30,7 @@ func statusError(resp *resty.Response, expected ...int) error {
 	if slices.Contains(expected, resp.StatusCode()) {
 		return nil
 	}
-	if resp.StatusCode() == http.StatusNotFound {
+	if isNotFound(resp) {
 		return ErrNotFound
 	}
 
@@ -41,6 +41,17 @@ func statusError(resp *resty.Response, expected ...int) error {
 		payload.Message = resp.String()
 	}
 	return &APIError{StatusCode: resp.StatusCode(), Message: payload.Message}
+}
+
+// isNotFound only trusts Kafka Connect's own JSON error, a 404 from a proxy in front
+// of Kafka Connect must not be mistaken for a deleted connector.
+func isNotFound(resp *resty.Response) bool {
+	var payload struct {
+		ErrorCode int `json:"error_code"`
+	}
+	return resp.StatusCode() == http.StatusNotFound &&
+		json.Unmarshal(resp.Body(), &payload) == nil &&
+		payload.ErrorCode == http.StatusNotFound
 }
 
 func isAlreadyExists(resp *resty.Response) bool {

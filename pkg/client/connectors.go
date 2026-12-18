@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -67,12 +68,10 @@ func (c *Client) DeleteConnector(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := statusError(resp, http.StatusNoContent, http.StatusNotFound); err != nil {
+	if err := statusError(resp, http.StatusNoContent); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	return c.waitFor(ctx, name, func(r *resty.Response) bool {
-		return r.StatusCode() == http.StatusNotFound
-	})
+	return c.waitFor(ctx, name, isNotFound)
 }
 
 func (c *Client) adoptExisting(ctx context.Context, conn Connector) error {

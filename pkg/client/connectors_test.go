@@ -37,12 +37,28 @@ func TestGetConnector(t *testing.T) {
 		t.Parallel()
 
 		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
+			writeNotFound(w)
 		})
 
 		_, err := c.GetConnector(t.Context(), "missing")
 		if !errors.Is(err, client.ErrNotFound) {
 			t.Errorf("expected ErrNotFound, got: %v", err)
+		}
+	})
+
+	t.Run("maps proxy 404 to APIError", func(t *testing.T) {
+		t.Parallel()
+
+		// Answer like a gateway that does not know the path
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<html>404 Not Found</html>`))
+		})
+
+		_, err := c.GetConnector(t.Context(), "sink")
+		apiErr, ok := errors.AsType[*client.APIError](err)
+		if !ok || apiErr.StatusCode != http.StatusNotFound {
+			t.Errorf("expected 404 APIError, got: %v", err)
 		}
 	})
 
@@ -137,7 +153,7 @@ func TestCreateConnector(t *testing.T) {
 				return
 			}
 			if gets.Add(1) == 1 {
-				w.WriteHeader(http.StatusNotFound)
+				writeNotFound(w)
 				return
 			}
 			_, _ = w.Write([]byte(`{"name":"sink","config":{}}`))
@@ -276,7 +292,7 @@ func TestDeleteConnector(t *testing.T) {
 				_, _ = w.Write([]byte(`{"name":"sink","config":{}}`))
 				return
 			}
-			w.WriteHeader(http.StatusNotFound)
+			writeNotFound(w)
 		})
 
 		if err := c.DeleteConnector(t.Context(), "sink"); err != nil {
@@ -287,11 +303,24 @@ func TestDeleteConnector(t *testing.T) {
 		}
 	})
 
-	t.Run("succeeds for missing connector", func(t *testing.T) {
+	t.Run("fails on proxy 404", func(t *testing.T) {
 		t.Parallel()
 
 		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
+		})
+
+		err := c.DeleteConnector(t.Context(), "sink")
+		if _, ok := errors.AsType[*client.APIError](err); !ok {
+			t.Errorf("expected APIError, got: %v", err)
+		}
+	})
+
+	t.Run("succeeds for missing connector", func(t *testing.T) {
+		t.Parallel()
+
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			writeNotFound(w)
 		})
 
 		if err := c.DeleteConnector(t.Context(), "missing"); err != nil {
@@ -336,6 +365,11 @@ func assertRequest(t *testing.T, r *http.Request, method, path string) {
 func writeRebalance(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusConflict)
 	_, _ = w.Write([]byte(`{"error_code":409,"message":"rebalance is expected"}`))
+}
+
+func writeNotFound(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(`{"error_code":404,"message":"Connector sink not found"}`))
 }
 
 func writeAlreadyExists(w http.ResponseWriter) {
