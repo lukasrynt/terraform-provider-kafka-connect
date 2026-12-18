@@ -1,15 +1,16 @@
 package connect_test
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"os"
-	"reflect"
+	"regexp"
 	"testing"
 
-	r "github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	r "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/lukasrynt/terraform-provider-kafka-connect/pkg/client"
 )
@@ -17,16 +18,16 @@ import (
 func TestAccConnectorConfigUpdate(t *testing.T) {
 	t.Parallel()
 
-	p, factories := testAccProvider()
 	r.Test(t, r.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: factories,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProviders(),
+		CheckDestroy:             testCheckDestroyed(t, "sqlite-sink"),
 		Steps: []r.TestStep{
 			{
 				Config: testResourceConnectorInitialConfig,
 				Check: r.ComposeTestCheckFunc(
 					r.TestCheckResourceAttr("kafka-connect_connector.test", "id", "sqlite-sink"),
-					testCheckTasksMax(p, "2"),
+					testCheckTasksMax(t, "2"),
 				),
 			},
 			{
@@ -37,18 +38,17 @@ func TestAccConnectorConfigUpdate(t *testing.T) {
 			},
 			{
 				Config: testResourceConnectorUpdateConfig,
-				Check:  testCheckTasksMax(p, "1"),
+				Check:  testCheckTasksMax(t, "1"),
 			},
 			{
 				// Delete the connector outside of Terraform to force a recreate
 				PreConfig: func() {
-					err := p.Meta().(*client.Client).DeleteConnector(t.Context(), "sqlite-sink")
-					if err != nil {
+					if err := testClient().DeleteConnector(t.Context(), "sqlite-sink"); err != nil {
 						t.Fatalf("deleting connector: %v", err)
 					}
 				},
 				Config: testResourceConnectorUpdateConfig,
-				Check:  testCheckTasksMax(p, "1"),
+				Check:  testCheckTasksMax(t, "1"),
 			},
 		},
 	})
@@ -57,10 +57,10 @@ func TestAccConnectorConfigUpdate(t *testing.T) {
 func TestAccConnectorWithTimeouts(t *testing.T) {
 	t.Parallel()
 
-	_, factories := testAccProvider()
 	r.Test(t, r.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: factories,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProviders(),
+		CheckDestroy:             testCheckDestroyed(t, "test-with-timeouts"),
 		Steps: []r.TestStep{
 			{
 				Config: testResourceConnectorWithTimeouts,
@@ -77,16 +77,15 @@ func TestAccConnectorWithTimeouts(t *testing.T) {
 func TestAccConnectorAdoptsExistingWithSameConfig(t *testing.T) {
 	t.Parallel()
 
-	_, factories := testAccProvider()
 	r.Test(t, r.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: factories,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProviders(),
+		CheckDestroy:             testCheckDestroyed(t, "adopt-sink"),
 		Steps: []r.TestStep{
 			{
 				// Create the connector outside of Terraform, as a timed out create would
 				PreConfig: func() {
-					c := client.New(client.Config{URL: os.Getenv("KAFKA_CONNECT_URL")})
-					err := c.CreateConnector(t.Context(), client.Connector{
+					err := testClient().CreateConnector(t.Context(), client.Connector{
 						Name:   "adopt-sink",
 						Config: testAdoptConnectorConfig(),
 					})
@@ -101,14 +100,52 @@ func TestAccConnectorAdoptsExistingWithSameConfig(t *testing.T) {
 	})
 }
 
+func TestAccConnectorWithURLKnownAfterApply(t *testing.T) {
+	t.Parallel()
+
+	r.Test(t, r.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProviders(),
+		ExternalProviders: map[string]r.ExternalProvider{
+			"terraform": {Source: "terraform.io/builtin/terraform"},
+		},
+		CheckDestroy: testCheckDestroyed(t, "unknown-url-sink"),
+		Steps: []r.TestStep{
+			{
+				Config: fmt.Sprintf(testResourceConnectorUnknownURL, os.Getenv("KAFKA_CONNECT_URL")),
+				Check:  r.TestCheckResourceAttr("kafka-connect_connector.unknown_url", "id", "unknown-url-sink"),
+			},
+			{
+				// Replace terraform_data so the URL is unknown while the existing connector refreshes
+				Config: fmt.Sprintf(testResourceConnectorUnknownURL, os.Getenv("KAFKA_CONNECT_URL")+"/"),
+				Check:  r.TestCheckResourceAttr("kafka-connect_connector.unknown_url", "id", "unknown-url-sink"),
+			},
+		},
+	})
+}
+
+func TestAccConnectorRejectsNullConfigValue(t *testing.T) {
+	t.Parallel()
+
+	r.Test(t, r.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProviders(),
+		Steps: []r.TestStep{
+			{
+				Config:      testResourceConnectorNullValue,
+				ExpectError: regexp.MustCompile("Null config value"),
+			},
+		},
+	})
+}
+
 func TestAccConnectorDetectsSensitiveDrift(t *testing.T) {
 	t.Parallel()
 
-	c := client.New(client.Config{URL: os.Getenv("KAFKA_CONNECT_URL")})
-	_, factories := testAccProvider()
 	r.Test(t, r.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: factories,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProviders(),
+		CheckDestroy:             testCheckDestroyed(t, "sensitive-sink"),
 		Steps: []r.TestStep{
 			{
 				Config: testResourceConnectorSensitive,
@@ -117,12 +154,12 @@ func TestAccConnectorDetectsSensitiveDrift(t *testing.T) {
 			{
 				// Change the password outside of Terraform
 				PreConfig: func() {
-					conn, err := c.GetConnector(t.Context(), "sensitive-sink")
+					conn, err := testClient().GetConnector(t.Context(), "sensitive-sink")
 					if err != nil {
 						t.Fatalf("reading connector: %v", err)
 					}
 					conn.Config["connection.password"] = "changed"
-					if err := c.UpdateConnector(t.Context(), conn); err != nil {
+					if err := testClient().UpdateConnector(t.Context(), conn); err != nil {
 						t.Fatalf("updating connector: %v", err)
 					}
 				},
@@ -134,7 +171,7 @@ func TestAccConnectorDetectsSensitiveDrift(t *testing.T) {
 				// Restore the password from the config
 				Config: testResourceConnectorSensitive,
 				Check: func(*terraform.State) error {
-					conn, err := c.GetConnector(t.Context(), "sensitive-sink")
+					conn, err := testClient().GetConnector(t.Context(), "sensitive-sink")
 					if err != nil {
 						return err
 					}
@@ -151,51 +188,87 @@ func TestAccConnectorDetectsSensitiveDrift(t *testing.T) {
 func TestConnectorStateUpgradeV0(t *testing.T) {
 	t.Parallel()
 
-	upgrade := testConnectorResource().StateUpgraders[0].Upgrade
+	server := testServer(t)
+	schemas, err := server.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateType := schemas.ResourceSchemas["kafka-connect_connector"].ValueType()
+	nullMap := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil)
+
 	tests := []struct {
 		name     string
-		state    map[string]any
-		expected map[string]any
+		state    string
+		expected tftypes.Value
 	}{
 		{
 			name:     "unsets empty config_sensitive",
-			state:    map[string]any{"name": "a", "config_sensitive": map[string]any{}},
-			expected: map[string]any{"name": "a"},
+			state:    `{"id":"a","name":"a","config":{"name":"a"},"config_sensitive":{}}`,
+			expected: nullMap,
 		},
 		{
-			name:     "keeps set config_sensitive",
-			state:    map[string]any{"name": "a", "config_sensitive": map[string]any{"password": "x"}},
-			expected: map[string]any{"name": "a", "config_sensitive": map[string]any{"password": "x"}},
+			name:  "keeps set config_sensitive",
+			state: `{"id":"a","name":"a","config":{"name":"a"},"config_sensitive":{"password":"x"}}`,
+			expected: tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{
+				"password": tftypes.NewValue(tftypes.String, "x"),
+			}),
 		},
 		{
 			name:     "keeps missing config_sensitive",
-			state:    map[string]any{"name": "a"},
-			expected: map[string]any{"name": "a"},
+			state:    `{"id":"a","name":"a","config":{"name":"a"},"config_sensitive":null}`,
+			expected: nullMap,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := upgrade(context.Background(), tt.state, nil)
+			resp, err := server.UpgradeResourceState(t.Context(), &tfprotov6.UpgradeResourceStateRequest{
+				TypeName: "kafka-connect_connector",
+				Version:  0,
+				RawState: &tfprotov6.RawState{JSON: []byte(tt.state)},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(got, tt.expected) {
-				t.Errorf("expected %v, got %v", tt.expected, got)
+			if len(resp.Diagnostics) > 0 {
+				t.Fatalf("upgrade failed: %v", resp.Diagnostics)
+			}
+			upgraded, err := resp.UpgradedState.Unmarshal(stateType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var attrs map[string]tftypes.Value
+			if err := upgraded.As(&attrs); err != nil {
+				t.Fatal(err)
+			}
+			if !attrs["config_sensitive"].Equal(tt.expected) {
+				t.Errorf("expected %v, got %v", tt.expected, attrs["config_sensitive"])
 			}
 		})
 	}
 }
 
-func testConnectorResource() *schema.Resource {
-	p, _ := testAccProvider()
-	return p.ResourcesMap["kafka-connect_connector"]
+func testCheckDestroyed(t *testing.T, name string) r.TestCheckFunc {
+	t.Helper()
+
+	return func(*terraform.State) error {
+		_, err := testClient().GetConnector(t.Context(), name)
+		if errors.Is(err, client.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("connector %s still exists", name)
+	}
 }
 
-func testCheckTasksMax(p *schema.Provider, expected string) r.TestCheckFunc {
+func testCheckTasksMax(t *testing.T, expected string) r.TestCheckFunc {
+	t.Helper()
+
 	return func(*terraform.State) error {
-		c, err := p.Meta().(*client.Client).GetConnector(context.Background(), "sqlite-sink")
+		c, err := testClient().GetConnector(t.Context(), "sqlite-sink")
 		if err != nil {
 			return err
 		}
@@ -284,6 +357,40 @@ resource "kafka-connect_connector" "adopt" {
     "topics"          = "orders"
     "connection.url"  = "jdbc:sqlite:adopt.db"
     "auto.create"     = "true"
+  }
+}
+`
+
+const testResourceConnectorUnknownURL = `
+resource "terraform_data" "url" {
+  input = %q
+}
+
+provider "kafka-connect" {
+  url = terraform_data.url.output
+}
+
+resource "kafka-connect_connector" "unknown_url" {
+  name = "unknown-url-sink"
+
+  config = {
+    "name"            = "unknown-url-sink"
+    "connector.class" = "io.confluent.connect.jdbc.JdbcSinkConnector"
+    "tasks.max"       = "1"
+    "topics"          = "orders"
+    "connection.url"  = "jdbc:sqlite:unknown-url.db"
+  }
+}
+`
+
+const testResourceConnectorNullValue = `
+resource "kafka-connect_connector" "null_value" {
+  name = "null-value-sink"
+
+  config = {
+    "name"            = "null-value-sink"
+    "connector.class" = "io.confluent.connect.jdbc.JdbcSinkConnector"
+    "transforms"      = null
   }
 }
 `
