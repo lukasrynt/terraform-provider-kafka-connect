@@ -3,6 +3,7 @@ package connect
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand"
 	"strings"
 	"time"
@@ -51,7 +52,7 @@ func kafkaConnectorResource() *schema.Resource {
 	}
 }
 
-func setNameFromID(ctx context.Context, d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
+func setNameFromID(ctx context.Context, d *schema.ResourceData, meta any) ([]*schema.ResourceData, error) {
 	connectorName := d.Id()
 	tflog.Info(ctx, "Importing connector", map[string]any{"name": connectorName})
 	d.Set("name", connectorName)
@@ -59,7 +60,7 @@ func setNameFromID(ctx context.Context, d *schema.ResourceData, meta interface{}
 	return []*schema.ResourceData{d}, nil
 }
 
-func connectorCreate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func connectorCreate(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	c := meta.(kc.HighLevelClient)
 	name := nameFromRD(d)
 
@@ -98,7 +99,7 @@ func connectorCreate(ctx context.Context, d *schema.ResourceData, meta interface
 	return readWithRetry(ctx, d, meta, d.Timeout(schema.TimeoutCreate))
 }
 
-func connectorDelete(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func connectorDelete(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	c := meta.(kc.HighLevelClient)
 
 	name := nameFromRD(d)
@@ -121,7 +122,7 @@ func connectorDelete(ctx context.Context, d *schema.ResourceData, meta interface
 	return nil
 }
 
-func connectorUpdate(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func connectorUpdate(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	c := meta.(kc.HighLevelClient)
 
 	name := nameFromRD(d)
@@ -159,11 +160,11 @@ func connectorUpdate(ctx context.Context, d *schema.ResourceData, meta interface
 	return readWithRetry(ctx, d, meta, d.Timeout(schema.TimeoutUpdate))
 }
 
-func connectorRead(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func connectorRead(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	return diag.FromErr(readConnector(ctx, d, meta))
 }
 
-func readConnector(ctx context.Context, d *schema.ResourceData, meta interface{}) error {
+func readConnector(ctx context.Context, d *schema.ResourceData, meta any) error {
 	c := meta.(kc.HighLevelClient)
 
 	sensitiveCache := mapFromRD(d, "config_sensitive")
@@ -191,7 +192,7 @@ func readConnector(ctx context.Context, d *schema.ResourceData, meta interface{}
 // readWithRetry wraps the connectorRead function with retry functionality that
 // will attempt to read the connector again if a rebalance operation is
 // detected.
-func readWithRetry(ctx context.Context, d *schema.ResourceData, meta interface{}, timeout time.Duration) diag.Diagnostics {
+func readWithRetry(ctx context.Context, d *schema.ResourceData, meta any, timeout time.Duration) diag.Diagnostics {
 	return diag.FromErr(withRebalanceRetry(ctx, func() error {
 		return readConnector(ctx, d, meta)
 	}, timeout))
@@ -218,7 +219,11 @@ func withRebalanceRetry(ctx context.Context, fn func() error, timeout time.Durat
 		}
 		jitter := time.Duration(rand.Int63n(int64(backoff / 2)))
 		sleep := backoff + jitter
-		tflog.Info(ctx, "Kafka Connect rebalance in progress, retrying", map[string]any{"retry_after": sleep.String(), "error": err.Error()})
+		tflog.Info(
+			ctx,
+			"Kafka Connect rebalance in progress, retrying",
+			map[string]any{"retry_after": sleep.String(), "error": err.Error()},
+		)
 		time.Sleep(sleep)
 		if backoff < maxBackoff {
 			backoff *= 2
@@ -245,8 +250,8 @@ func isRebalanceError(err error) bool {
 // Returns a full config (inclusive of sensitive values) and a config of just the sensitive values
 // The first is intended to be passed to CreateConnectorRequest
 // The second is intended to preserve knowledge of which keys are sensitive information in the incoming
-// ConnectorResponse.Config
-func configFromRD(d *schema.ResourceData) (map[string]interface{}, map[string]interface{}) {
+// ConnectorResponse.Config.
+func configFromRD(d *schema.ResourceData) (map[string]any, map[string]any) {
 	cfg := mapFromRD(d, "config")
 	scfg := mapFromRD(d, "config_sensitive")
 	config := combineMaps(cfg, scfg)
@@ -257,23 +262,19 @@ func nameFromRD(d *schema.ResourceData) string {
 	return d.Get("name").(string)
 }
 
-func mapFromRD(d *schema.ResourceData, key string) map[string]interface{} {
-	return d.Get(key).(map[string]interface{})
+func mapFromRD(d *schema.ResourceData, key string) map[string]any {
+	return d.Get(key).(map[string]any)
 }
 
 // if there are duplicate keys this will always take the kv from second!!!
-func combineMaps(first map[string]interface{}, second map[string]interface{}) map[string]interface{} {
-	union := make(map[string]interface{})
-	for k, v := range first {
-		union[k] = v
-	}
-	for k, v := range second {
-		union[k] = v
-	}
+func combineMaps(first map[string]any, second map[string]any) map[string]any {
+	union := make(map[string]any)
+	maps.Copy(union, first)
+	maps.Copy(union, second)
 	return union
 }
 
-func removeSecondKeysFromFirst(first map[string]interface{}, second map[string]interface{}) map[string]interface{} {
+func removeSecondKeysFromFirst(first map[string]any, second map[string]any) map[string]any {
 	for k := range second {
 		delete(first, k)
 	}

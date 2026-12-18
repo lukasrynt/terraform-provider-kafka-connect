@@ -34,7 +34,7 @@ func TestAccConnectorConfigUpdate(t *testing.T) {
 	})
 }
 
-// TestAccConnectorWithTimeouts tests that custom timeouts are properly accepted
+// TestAccConnectorWithTimeouts tests that custom timeouts are properly accepted.
 func TestAccConnectorWithTimeouts(t *testing.T) {
 	r.Test(t, r.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -133,7 +133,7 @@ resource "kafka-connect_connector" "test" {
 }
 `
 
-// Test configuration with custom timeouts
+// Test configuration with custom timeouts.
 const testResourceConnector_withTimeouts = `
 resource "kafka-connect_connector" "test_timeouts" {
   name = "test-with-timeouts"
@@ -196,7 +196,7 @@ func TestWithRebalanceRetry(t *testing.T) {
 		}
 
 		err := withRebalanceRetry(t.Context(), operation, 5*time.Second)
-		if err != expectedErr {
+		if !errors.Is(err, expectedErr) {
 			t.Errorf("expected error %v, got: %v", expectedErr, err)
 		}
 		if callCount != 1 {

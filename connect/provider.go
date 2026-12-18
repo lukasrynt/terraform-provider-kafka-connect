@@ -7,9 +7,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
-	"gopkg.in/resty.v1"
-
 	kc "github.com/ricardo-ch/go-kafka-connect/v3/lib/connectors"
+	"gopkg.in/resty.v1"
 )
 
 func Provider() *schema.Provider {
@@ -68,7 +67,7 @@ func Provider() *schema.Provider {
 	return &provider
 }
 
-func providerConfigure(ctx context.Context, d *schema.ResourceData) (interface{}, diag.Diagnostics) {
+func providerConfigure(ctx context.Context, d *schema.ResourceData) (any, diag.Diagnostics) {
 	addr := d.Get("url").(string)
 	c := kc.NewClient(addr)
 	user := d.Get("basic_auth_username").(string)
@@ -98,7 +97,7 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData) (interface{}
 		c.SetClientCertificates(cert)
 	}
 
-	headers := d.Get("headers").(map[string]interface{})
+	headers := d.Get("headers").(map[string]any)
 	if headers != nil {
 		for k, v := range headers {
 			c.SetHeader(k, v.(string))
