@@ -37,28 +37,47 @@ func kafkaConnectorResource() *schema.Resource {
 			Update: schema.DefaultTimeout(defaultTimeout),
 			Delete: schema.DefaultTimeout(defaultTimeout),
 		},
-		Schema: map[string]*schema.Schema{
-			keyName: {
-				Type:        schema.TypeString,
-				Required:    true,
-				ForceNew:    true,
-				Description: "The name of the connector. Must match `config.name`.",
-			},
-			keyConfig: {
-				Type:        schema.TypeMap,
-				Elem:        &schema.Schema{Type: schema.TypeString},
-				Required:    true,
-				Description: "Connector configuration. Must contain `name`.",
-			},
-			keyConfigSensitive: {
-				Type:        schema.TypeMap,
-				Elem:        &schema.Schema{Type: schema.TypeString},
-				Optional:    true,
-				Sensitive:   true,
-				Description: "Sensitive connector configuration, such as passwords. Masked in plan output.",
-			},
+		SchemaVersion: 1,
+		StateUpgraders: []schema.StateUpgrader{{
+			Version: 0,
+			Type:    (&schema.Resource{Schema: connectorSchema()}).CoreConfigSchema().ImpliedType(),
+			Upgrade: unsetEmptyConfigSensitive,
+		}},
+		Schema: connectorSchema(),
+	}
+}
+
+func connectorSchema() map[string]*schema.Schema {
+	return map[string]*schema.Schema{
+		keyName: {
+			Type:        schema.TypeString,
+			Required:    true,
+			ForceNew:    true,
+			Description: "The name of the connector. Must match `config.name`.",
+		},
+		keyConfig: {
+			Type:        schema.TypeMap,
+			Elem:        &schema.Schema{Type: schema.TypeString},
+			Required:    true,
+			Description: "Connector configuration. Must contain `name`.",
+		},
+		keyConfigSensitive: {
+			Type:        schema.TypeMap,
+			Elem:        &schema.Schema{Type: schema.TypeString},
+			Optional:    true,
+			Sensitive:   true,
+			Description: "Sensitive connector configuration, such as passwords. Masked in plan output.",
 		},
 	}
+}
+
+// unsetEmptyConfigSensitive drops the empty config_sensitive older versions stored for an unset value,
+// which made OpenTofu warn about an invalid plan.
+func unsetEmptyConfigSensitive(_ context.Context, state map[string]any, _ any) (map[string]any, error) {
+	if m, ok := state[keyConfigSensitive].(map[string]any); ok && len(m) == 0 {
+		delete(state, keyConfigSensitive)
+	}
+	return state, nil
 }
 
 func setNameFromID(ctx context.Context, d *schema.ResourceData, _ any) ([]*schema.ResourceData, error) {
@@ -141,15 +160,8 @@ func readConnector(ctx context.Context, d *schema.ResourceData, c *client.Client
 		return err
 	}
 
-	return setConfig(d, conn.Config, mapFromRD(d, keyConfigSensitive))
-}
-
-// setConfig keeps sensitive values out of the non-masked config attribute.
-func setConfig(d *schema.ResourceData, remote, sensitive map[string]any) error {
-	return errors.Join(
-		d.Set(keyConfig, removeSecondKeysFromFirst(remote, sensitive)),
-		d.Set(keyConfigSensitive, sensitive),
-	)
+	// Keep sensitive values out of the non-masked config, config_sensitive stays as in state.
+	return d.Set(keyConfig, removeSecondKeysFromFirst(conn.Config, mapFromRD(d, keyConfigSensitive)))
 }
 
 func validateConfigName(config map[string]any, name string) error {
