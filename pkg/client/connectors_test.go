@@ -150,31 +150,112 @@ func TestCreateConnector(t *testing.T) {
 			t.Errorf("expected 2 reads, got %d", gets.Load())
 		}
 	})
+
+	t.Run("adopts existing connector with same config", func(t *testing.T) {
+		t.Parallel()
+
+		// Simulate an earlier create that went through
+		var posts atomic.Int32
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				posts.Add(1)
+				writeAlreadyExists(w)
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"sink","config":{"name":"sink","tasks.max":"1"}}`))
+		})
+
+		err := c.CreateConnector(t.Context(), client.Connector{
+			Name:   "sink",
+			Config: map[string]any{"name": "sink", "tasks.max": 1},
+		})
+		if err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if posts.Load() != 1 {
+			t.Errorf("expected 1 create, got %d", posts.Load())
+		}
+	})
+
+	t.Run("fails on existing connector with different config", func(t *testing.T) {
+		t.Parallel()
+
+		var posts atomic.Int32
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				posts.Add(1)
+				writeAlreadyExists(w)
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"sink","config":{"name":"sink","tasks.max":"3"}}`))
+		})
+
+		err := c.CreateConnector(t.Context(), client.Connector{
+			Name:   "sink",
+			Config: map[string]any{"name": "sink", "tasks.max": "1"},
+		})
+		if !errors.Is(err, client.ErrAlreadyExists) {
+			t.Errorf("expected ErrAlreadyExists, got: %v", err)
+		}
+		if posts.Load() != 1 {
+			t.Errorf("expected 1 create, got %d", posts.Load())
+		}
+	})
+
+	t.Run("retries rebalance conflicts", func(t *testing.T) {
+		t.Parallel()
+
+		// Conflict on the first create only
+		var posts atomic.Int32
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				_, _ = w.Write([]byte(`{"name":"sink","config":{}}`))
+				return
+			}
+			if posts.Add(1) == 1 {
+				writeRebalance(w)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		})
+
+		if err := c.CreateConnector(t.Context(), client.Connector{Name: "sink"}); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if posts.Load() != 2 {
+			t.Errorf("expected 2 creates, got %d", posts.Load())
+		}
+	})
 }
 
 func TestUpdateConnector(t *testing.T) {
 	t.Parallel()
 
-	// Serve the old config on the first read after update
-	var gets atomic.Int32
-	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
-			assertRequest(t, r, http.MethodPut, "/connectors/sink/config")
-			return
-		}
-		if gets.Add(1) == 1 {
-			_, _ = w.Write([]byte(`{"name":"sink","config":{"tasks.max":"1","old":"x"}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"name":"sink","config":{"tasks.max":"2"}}`))
-	})
+	t.Run("waits until config is served", func(t *testing.T) {
+		t.Parallel()
 
-	if err := c.UpdateConnector(t.Context(), "sink", map[string]any{"tasks.max": 2}); err != nil {
-		t.Errorf("unexpected error: %v", err)
-	}
-	if gets.Load() != 2 {
-		t.Errorf("expected 2 reads, got %d", gets.Load())
-	}
+		// Serve the old config on the first read after update
+		var gets atomic.Int32
+		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut {
+				assertRequest(t, r, http.MethodPut, "/connectors/sink/config")
+				return
+			}
+			if gets.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"name":"sink","config":{"tasks.max":"1","old":"x"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"sink","config":{"tasks.max":"2"}}`))
+		})
+
+		err := c.UpdateConnector(t.Context(), client.Connector{Name: "sink", Config: map[string]any{"tasks.max": 2}})
+		if err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if gets.Load() != 2 {
+			t.Errorf("expected 2 reads, got %d", gets.Load())
+		}
+	})
 }
 
 func TestDeleteConnector(t *testing.T) {
@@ -255,6 +336,11 @@ func assertRequest(t *testing.T, r *http.Request, method, path string) {
 func writeRebalance(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusConflict)
 	_, _ = w.Write([]byte(`{"error_code":409,"message":"rebalance is expected"}`))
+}
+
+func writeAlreadyExists(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusConflict)
+	_, _ = w.Write([]byte(`{"error_code":409,"message":"Connector sink already exists"}`))
 }
 
 func newTestClient(t *testing.T, handler http.HandlerFunc) *client.Client {

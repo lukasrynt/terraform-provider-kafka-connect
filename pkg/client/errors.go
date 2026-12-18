@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/go-resty/resty/v2"
 )
 
 var (
-	ErrNotFound = errors.New("connector not found")
-	ErrNotReady = errors.New("change not visible in Kafka Connect")
+	ErrNotFound      = errors.New("connector not found")
+	ErrNotReady      = errors.New("change not visible in Kafka Connect")
+	ErrAlreadyExists = errors.New("connector already exists with a different config")
 )
 
 type APIError struct {
@@ -39,4 +41,8 @@ func statusError(resp *resty.Response, expected ...int) error {
 		payload.Message = resp.String()
 	}
 	return &APIError{StatusCode: resp.StatusCode(), Message: payload.Message}
+}
+
+func isAlreadyExists(resp *resty.Response) bool {
+	return resp.StatusCode() == http.StatusConflict && strings.Contains(resp.String(), "already exists")
 }

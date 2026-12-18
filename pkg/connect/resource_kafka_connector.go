@@ -74,12 +74,16 @@ func connectorCreate(ctx context.Context, d *schema.ResourceData, meta any) diag
 	c := meta.(*client.Client)
 	name := nameFromRD(d)
 
-	config := configFromRD(d)
-	if err := validateConfigName(config, name); err != nil {
+	conn := connectorFromRD(d)
+	if err := validateConfigName(conn.Config, name); err != nil {
 		return diag.FromErr(err)
 	}
 
-	if err := c.CreateConnector(ctx, client.Connector{Name: name, Config: config}); err != nil {
+	err := c.CreateConnector(ctx, conn)
+	if errors.Is(err, client.ErrAlreadyExists) {
+		return diag.Errorf("%s; import it with `terraform import kafka-connect_connector.<name> %s`", err, name)
+	}
+	if err != nil {
 		return diag.FromErr(err)
 	}
 
@@ -92,13 +96,13 @@ func connectorUpdate(ctx context.Context, d *schema.ResourceData, meta any) diag
 	c := meta.(*client.Client)
 	name := nameFromRD(d)
 
-	config := configFromRD(d)
-	if err := validateConfigName(config, name); err != nil {
+	conn := connectorFromRD(d)
+	if err := validateConfigName(conn.Config, name); err != nil {
 		return diag.FromErr(err)
 	}
 
 	tflog.Info(ctx, "Updating connector", map[string]any{keyName: name})
-	if err := c.UpdateConnector(ctx, name, config); err != nil {
+	if err := c.UpdateConnector(ctx, conn); err != nil {
 		return diag.FromErr(err)
 	}
 
@@ -158,9 +162,12 @@ func validateConfigName(config map[string]any, name string) error {
 	return nil
 }
 
-// configFromRD returns the full config sent to Kafka Connect, including sensitive values.
-func configFromRD(d *schema.ResourceData) map[string]any {
-	return combineMaps(mapFromRD(d, keyConfig), mapFromRD(d, keyConfigSensitive))
+// connectorFromRD returns the connector sent to Kafka Connect, config includes sensitive values.
+func connectorFromRD(d *schema.ResourceData) client.Connector {
+	return client.Connector{
+		Name:   nameFromRD(d),
+		Config: combineMaps(mapFromRD(d, keyConfig), mapFromRD(d, keyConfigSensitive)),
+	}
 }
 
 func nameFromRD(d *schema.ResourceData) string {

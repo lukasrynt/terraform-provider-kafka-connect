@@ -55,7 +55,7 @@ func (c *Client) request(ctx context.Context) *resty.Request {
 }
 
 func isRebalance(resp *resty.Response, _ error) bool {
-	return resp != nil && resp.StatusCode() == http.StatusConflict
+	return resp != nil && resp.StatusCode() == http.StatusConflict && !isAlreadyExists(resp)
 }
 
 func logRetry(resp *resty.Response, err error) {
