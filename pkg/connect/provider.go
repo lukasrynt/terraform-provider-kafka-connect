@@ -18,8 +18,8 @@ import (
 	"github.com/lukasrynt/terraform-provider-kafka-connect/pkg/client"
 )
 
-func Provider() *schema.Provider {
-	provider := schema.Provider{
+func Provider(version string) *schema.Provider {
+	p := &schema.Provider{
 		Schema: map[string]*schema.Schema{
 			"url": {
 				Description: "Kafka Connect base URL without `/connectors`, e.g. `http://localhost:8083`. " +
@@ -77,12 +77,14 @@ func Provider() *schema.Provider {
 				// https://github.com/hashicorp/terraform-plugin-sdk/issues/142
 			},
 		},
-		ConfigureContextFunc: providerConfigure,
 		ResourcesMap: map[string]*schema.Resource{
 			"kafka-connect_connector": kafkaConnectorResource(),
 		},
 	}
-	return &provider
+	p.ConfigureContextFunc = func(ctx context.Context, d *schema.ResourceData) (any, diag.Diagnostics) {
+		return providerConfigure(ctx, d, p.UserAgent("terraform-provider-kafka-connect", version))
+	}
+	return p
 }
 
 func validateURL(v any, _ cty.Path) diag.Diagnostics {
@@ -103,7 +105,7 @@ func validateURL(v any, _ cty.Path) diag.Diagnostics {
 	return nil
 }
 
-func providerConfigure(ctx context.Context, d *schema.ResourceData) (any, diag.Diagnostics) {
+func providerConfigure(ctx context.Context, d *schema.ResourceData, userAgent string) (any, diag.Diagnostics) {
 	tlsConfig, err := newTLSConfig(d)
 	if err != nil {
 		return nil, diag.FromErr(err)
@@ -111,7 +113,7 @@ func providerConfigure(ctx context.Context, d *schema.ResourceData) (any, diag.D
 
 	cfg := client.Config{
 		URL:     d.Get("url").(string),
-		Headers: map[string]string{},
+		Headers: map[string]string{"User-Agent": userAgent},
 		TLS:     tlsConfig,
 	}
 	user := d.Get("basic_auth_username").(string)

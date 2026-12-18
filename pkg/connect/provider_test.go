@@ -13,7 +13,7 @@ import (
 func TestProvider(t *testing.T) {
 	t.Parallel()
 
-	if err := connect.Provider().InternalValidate(); err != nil {
+	if err := connect.Provider("test").InternalValidate(); err != nil {
 		t.Fatalf("err: %s", err)
 	}
 }
@@ -21,7 +21,7 @@ func TestProvider(t *testing.T) {
 func TestValidateURL(t *testing.T) {
 	t.Parallel()
 
-	validate := connect.Provider().Schema["url"].ValidateDiagFunc
+	validate := connect.Provider("test").Schema["url"].ValidateDiagFunc
 	tests := []struct {
 		url   string
 		valid bool
@@ -50,7 +50,7 @@ func TestValidateURL(t *testing.T) {
 }
 
 func testAccProvider() (*schema.Provider, map[string]func() (*schema.Provider, error)) {
-	p := connect.Provider()
+	p := connect.Provider("test")
 	return p, map[string]func() (*schema.Provider, error){
 		"kafka-connect": func() (*schema.Provider, error) { return p, nil },
 	}
