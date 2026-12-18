@@ -160,8 +160,15 @@ func readConnector(ctx context.Context, d *schema.ResourceData, c *client.Client
 		return err
 	}
 
-	// Keep sensitive values out of the non-masked config, config_sensitive stays as in state.
-	return d.Set(keyConfig, removeSecondKeysFromFirst(conn.Config, mapFromRD(d, keyConfigSensitive)))
+	// Refresh only the keys config_sensitive already holds, an unset config_sensitive must stay unset.
+	sensitive := mapFromRD(d, keyConfigSensitive)
+	if len(sensitive) > 0 {
+		if err := d.Set(keyConfigSensitive, selectKeys(conn.Config, sensitive)); err != nil {
+			return err
+		}
+	}
+	// Keep sensitive values out of the non-masked config.
+	return d.Set(keyConfig, removeSecondKeysFromFirst(conn.Config, sensitive))
 }
 
 func validateConfigName(config map[string]any, name string) error {
@@ -196,6 +203,16 @@ func combineMaps(first map[string]any, second map[string]any) map[string]any {
 	maps.Copy(union, first)
 	maps.Copy(union, second)
 	return union
+}
+
+func selectKeys(from map[string]any, keys map[string]any) map[string]any {
+	selected := make(map[string]any, len(keys))
+	for k := range keys {
+		if v, ok := from[k]; ok {
+			selected[k] = v
+		}
+	}
+	return selected
 }
 
 func removeSecondKeysFromFirst(first map[string]any, second map[string]any) map[string]any {
