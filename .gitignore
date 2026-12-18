@@ -1,2 +1,4 @@
-!/examples/main.tf
-/examples/*
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*

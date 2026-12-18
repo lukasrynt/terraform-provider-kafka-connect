@@ -23,6 +23,7 @@ const (
 
 func kafkaConnectorResource() *schema.Resource {
 	return &schema.Resource{
+		Description:   "Manages a Kafka Connect connector.",
 		CreateContext: connectorCreate,
 		ReadContext:   connectorRead,
 		UpdateContext: connectorUpdate,
@@ -40,20 +41,20 @@ func kafkaConnectorResource() *schema.Resource {
 				Type:        schema.TypeString,
 				Required:    true,
 				ForceNew:    true,
-				Description: "The name of the connector",
+				Description: "The name of the connector. Must match `config.name`.",
 			},
 			keyConfig: {
 				Type:        schema.TypeMap,
 				Optional:    true,
 				ForceNew:    false,
-				Description: "A map of string k/v attributes.",
+				Description: "Connector configuration. Must contain `name`.",
 			},
 			keyConfigSensitive: {
 				Type:        schema.TypeMap,
 				Optional:    true,
 				ForceNew:    false,
 				Sensitive:   true,
-				Description: "A map of string k/v attributes which are sensitive, such as passwords.",
+				Description: "Sensitive connector configuration, such as passwords. Masked in plan output.",
 			},
 		},
 	}

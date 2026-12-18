@@ -19,6 +19,20 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make lint
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.1
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check docs are up to date
+        run: |
+          make docs
+          git diff --exit-code docs
+          test -z "$(git status --porcelain docs)"
   test:
     runs-on: ubuntu-latest
     steps:

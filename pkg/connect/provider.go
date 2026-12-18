@@ -19,36 +19,44 @@ func Provider() *schema.Provider {
 	provider := schema.Provider{
 		Schema: map[string]*schema.Schema{
 			"url": {
+				Description: "Kafka Connect REST API URL, e.g. `http://localhost:8083`. Can be set with `KAFKA_CONNECT_URL`.",
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_URL", ""),
 			},
 			"basic_auth_username": {
+				Description: "Basic auth username. Can be set with `KAFKA_CONNECT_BASIC_AUTH_USERNAME`.",
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_BASIC_AUTH_USERNAME", ""),
 			},
 			"basic_auth_password": {
+				Description: "Basic auth password. Can be set with `KAFKA_CONNECT_BASIC_AUTH_PASSWORD`.",
+				Sensitive:   true,
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_BASIC_AUTH_PASSWORD", ""),
 			},
 			"tls_root_ca_file": {
+				Description: "PEM file with root CAs to verify the server. Can be set with `KAFKA_CONNECT_TLS_ROOT_CA_FILE`.",
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_ROOT_CA_FILE", ""),
 			},
 			"tls_auth_crt": {
+				Description: "PEM client certificate for TLS authentication. Can be set with `KAFKA_CONNECT_TLS_AUTH_CRT`.",
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_AUTH_CRT", ""),
 			},
 			"tls_auth_key": {
+				Description: "PEM client key for TLS authentication. Can be set with `KAFKA_CONNECT_TLS_AUTH_KEY`.",
 				Type:        schema.TypeString,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_AUTH_KEY", ""),
 			},
 			"tls_auth_is_insecure": {
+				Description: "Skip verification of the server certificate. Can be set with `KAFKA_CONNECT_TLS_IS_INSECURE`.",
 				Type:        schema.TypeBool,
 				Optional:    true,
 				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_IS_INSECURE", false),
@@ -58,7 +66,8 @@ func Provider() *schema.Provider {
 				Elem: &schema.Schema{
 					Type: schema.TypeString,
 				},
-				Optional: true,
+				Optional:    true,
+				Description: "Additional HTTP headers sent with every request.",
 				// No DefaultFunc here to read from the env on account of this issue:
 				// https://github.com/hashicorp/terraform-plugin-sdk/issues/142
 			},
