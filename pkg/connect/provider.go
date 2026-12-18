@@ -6,140 +6,223 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
-	"github.com/hashicorp/go-cty/cty"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 
 	"github.com/lukasrynt/terraform-provider-kafka-connect/pkg/client"
 )
 
-func Provider(version string) *schema.Provider {
-	p := &schema.Provider{
-		Schema: map[string]*schema.Schema{
-			"url": {
-				Description: "Kafka Connect base URL without `/connectors`, e.g. `http://localhost:8083`. " +
-					"Can be set with `KAFKA_CONNECT_URL`.",
-				Type:             schema.TypeString,
-				Required:         true,
-				DefaultFunc:      schema.EnvDefaultFunc("KAFKA_CONNECT_URL", nil),
-				ValidateDiagFunc: validateURL,
-			},
-			"basic_auth_username": {
-				Description: "Basic auth username. Can be set with `KAFKA_CONNECT_BASIC_AUTH_USERNAME`.",
-				Type:        schema.TypeString,
-				Optional:    true,
-				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_BASIC_AUTH_USERNAME", ""),
-			},
-			"basic_auth_password": {
-				Description: "Basic auth password. Can be set with `KAFKA_CONNECT_BASIC_AUTH_PASSWORD`.",
-				Sensitive:   true,
-				Type:        schema.TypeString,
-				Optional:    true,
-				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_BASIC_AUTH_PASSWORD", ""),
-			},
-			"tls_root_ca_file": {
-				Description: "Path to the PEM root CAs to verify the server. Can be set with `KAFKA_CONNECT_TLS_ROOT_CA_FILE`.",
-				Type:        schema.TypeString,
-				Optional:    true,
-				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_ROOT_CA_FILE", ""),
-			},
-			"tls_auth_crt": {
-				Description: "Path to the PEM client certificate for TLS auth. Can be set with `KAFKA_CONNECT_TLS_AUTH_CRT`.",
-				Type:        schema.TypeString,
-				Optional:    true,
-				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_AUTH_CRT", ""),
-			},
-			"tls_auth_key": {
-				Description: "Path to the PEM client key for TLS auth. Can be set with `KAFKA_CONNECT_TLS_AUTH_KEY`.",
-				Type:        schema.TypeString,
-				Optional:    true,
-				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_AUTH_KEY", ""),
-			},
-			"tls_auth_is_insecure": {
-				Description: "Skip verification of the server certificate. Can be set with `KAFKA_CONNECT_TLS_IS_INSECURE`.",
-				Type:        schema.TypeBool,
-				Optional:    true,
-				DefaultFunc: schema.EnvDefaultFunc("KAFKA_CONNECT_TLS_IS_INSECURE", false),
-			},
-			"headers": {
-				Type: schema.TypeMap,
-				Elem: &schema.Schema{
-					Type: schema.TypeString,
-				},
-				Optional:    true,
-				Description: "Additional HTTP headers sent with every request.",
-				// No DefaultFunc here to read from the env on account of this issue:
-				// https://github.com/hashicorp/terraform-plugin-sdk/issues/142
-			},
-		},
-		ResourcesMap: map[string]*schema.Resource{
-			"kafka-connect_connector": kafkaConnectorResource(),
-		},
-	}
-	p.ConfigureContextFunc = func(ctx context.Context, d *schema.ResourceData) (any, diag.Diagnostics) {
-		return providerConfigure(ctx, d, p.UserAgent("terraform-provider-kafka-connect", version))
-	}
-	return p
+var _ provider.Provider = (*kafkaConnectProvider)(nil)
+
+type kafkaConnectProvider struct {
+	version string
 }
 
-func validateURL(v any, _ cty.Path) diag.Diagnostics {
-	raw := v.(string)
-	u, err := url.Parse(raw)
-	if err != nil {
-		return diag.Errorf("url %q is not a valid URL: %s", raw, err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return diag.Errorf("url %q must use http or https", raw)
-	}
-	if u.Host == "" {
-		return diag.Errorf("url %q has no host", raw)
-	}
-	if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/connectors") {
-		return diag.Errorf("url %q must be the base URL of Kafka Connect, without /connectors", raw)
-	}
-	return nil
+type providerModel struct {
+	URL               types.String `tfsdk:"url"`
+	BasicAuthUsername types.String `tfsdk:"basic_auth_username"`
+	BasicAuthPassword types.String `tfsdk:"basic_auth_password"`
+	TLSRootCAFile     types.String `tfsdk:"tls_root_ca_file"`
+	TLSAuthCrt        types.String `tfsdk:"tls_auth_crt"`
+	TLSAuthKey        types.String `tfsdk:"tls_auth_key"`
+	TLSAuthIsInsecure types.Bool   `tfsdk:"tls_auth_is_insecure"`
+	Headers           types.Map    `tfsdk:"headers"`
 }
 
-func providerConfigure(ctx context.Context, d *schema.ResourceData, userAgent string) (any, diag.Diagnostics) {
-	tlsConfig, err := newTLSConfig(d)
-	if err != nil {
-		return nil, diag.FromErr(err)
+func New(version string) func() provider.Provider {
+	return func() provider.Provider {
+		return &kafkaConnectProvider{version: version}
+	}
+}
+
+func (p *kafkaConnectProvider) Metadata(
+	_ context.Context,
+	_ provider.MetadataRequest,
+	resp *provider.MetadataResponse,
+) {
+	resp.TypeName = "kafka-connect"
+	resp.Version = p.version
+}
+
+func (p *kafkaConnectProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		Attributes: map[string]schema.Attribute{
+			"url": schema.StringAttribute{
+				MarkdownDescription: "Kafka Connect base URL without `/connectors`, e.g. `http://localhost:8083`. " +
+					"Required, can be set with `KAFKA_CONNECT_URL`.",
+				Optional: true,
+			},
+			"basic_auth_username": schema.StringAttribute{
+				MarkdownDescription: "Basic auth username. Can be set with `KAFKA_CONNECT_BASIC_AUTH_USERNAME`.",
+				Optional:            true,
+			},
+			"basic_auth_password": schema.StringAttribute{
+				MarkdownDescription: "Basic auth password. Can be set with `KAFKA_CONNECT_BASIC_AUTH_PASSWORD`.",
+				Optional:            true,
+				Sensitive:           true,
+			},
+			"tls_root_ca_file": schema.StringAttribute{
+				MarkdownDescription: "Path to the PEM root CAs to verify the server. " +
+					"Can be set with `KAFKA_CONNECT_TLS_ROOT_CA_FILE`.",
+				Optional: true,
+			},
+			"tls_auth_crt": schema.StringAttribute{
+				MarkdownDescription: "Path to the PEM client certificate for TLS auth. " +
+					"Can be set with `KAFKA_CONNECT_TLS_AUTH_CRT`.",
+				Optional: true,
+			},
+			"tls_auth_key": schema.StringAttribute{
+				MarkdownDescription: "Path to the PEM client key for TLS auth. Can be set with `KAFKA_CONNECT_TLS_AUTH_KEY`.",
+				Optional:            true,
+			},
+			"tls_auth_is_insecure": schema.BoolAttribute{
+				MarkdownDescription: "Skip verification of the server certificate. " +
+					"Can be set with `KAFKA_CONNECT_TLS_IS_INSECURE`.",
+				Optional: true,
+			},
+			"headers": schema.MapAttribute{
+				MarkdownDescription: "Additional HTTP headers sent with every request.",
+				ElementType:         types.StringType,
+				Optional:            true,
+			},
+		},
+	}
+}
+
+func (p *kafkaConnectProvider) Configure(
+	ctx context.Context,
+	req provider.ConfigureRequest,
+	resp *provider.ConfigureResponse,
+) {
+	if !req.Config.Raw.IsFullyKnown() {
+		tflog.Warn(ctx, "Provider configuration is unknown until apply, Kafka Connect is not reachable during plan")
+		return
 	}
 
-	cfg := client.Config{
-		URL:     d.Get("url").(string),
-		Headers: map[string]string{"User-Agent": userAgent},
-		TLS:     tlsConfig,
+	var m providerModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
-	user := d.Get("basic_auth_username").(string)
-	pass := d.Get("basic_auth_password").(string)
-	if user != "" && pass != "" {
-		cfg.Username, cfg.Password = user, pass
+
+	u := stringOrEnv(m.URL, "KAFKA_CONNECT_URL")
+	if err := validateURL(u); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("url"), "Invalid Kafka Connect URL", err.Error())
 	}
-	for k, v := range d.Get("headers").(map[string]any) {
-		cfg.Headers[k] = v.(string)
+	var custom map[string]string
+	resp.Diagnostics.Append(m.Headers.ElementsAs(ctx, &custom, false)...)
+	headers := map[string]string{
+		"User-Agent": fmt.Sprintf("Terraform/%s terraform-provider-kafka-connect/%s", req.TerraformVersion, p.version),
+	}
+	maps.Copy(headers, custom)
+	cfg, err := m.clientConfig(u, headers)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid provider configuration", err.Error())
+	}
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
 	tflog.Info(ctx, "Initializing Kafka Connect client", map[string]any{
 		"url":          cfg.URL,
-		"tls_insecure": tlsConfig.InsecureSkipVerify,
+		"tls_insecure": cfg.TLS.InsecureSkipVerify,
 	})
-	return client.New(cfg), nil
+	resp.ResourceData = client.New(cfg)
 }
 
-func newTLSConfig(d *schema.ResourceData) (*tls.Config, error) {
+func (p *kafkaConnectProvider) Resources(context.Context) []func() resource.Resource {
+	return []func() resource.Resource{newConnectorResource}
+}
+
+func (p *kafkaConnectProvider) DataSources(context.Context) []func() datasource.DataSource {
+	return nil
+}
+
+func (m providerModel) clientConfig(u string, headers map[string]string) (client.Config, error) {
+	insecure, err := boolOrEnv(m.TLSAuthIsInsecure, "KAFKA_CONNECT_TLS_IS_INSECURE")
+	if err != nil {
+		return client.Config{}, err
+	}
+	tlsConfig, err := newTLSConfig(
+		stringOrEnv(m.TLSRootCAFile, "KAFKA_CONNECT_TLS_ROOT_CA_FILE"),
+		stringOrEnv(m.TLSAuthCrt, "KAFKA_CONNECT_TLS_AUTH_CRT"),
+		stringOrEnv(m.TLSAuthKey, "KAFKA_CONNECT_TLS_AUTH_KEY"),
+		insecure,
+	)
+	if err != nil {
+		return client.Config{}, err
+	}
+
+	cfg := client.Config{URL: u, Headers: headers, TLS: tlsConfig}
+	user := stringOrEnv(m.BasicAuthUsername, "KAFKA_CONNECT_BASIC_AUTH_USERNAME")
+	pass := stringOrEnv(m.BasicAuthPassword, "KAFKA_CONNECT_BASIC_AUTH_PASSWORD")
+	if user != "" && pass != "" {
+		cfg.Username, cfg.Password = user, pass
+	}
+	return cfg, nil
+}
+
+func stringOrEnv(v types.String, env string) string {
+	if v.IsNull() {
+		return os.Getenv(env)
+	}
+	return v.ValueString()
+}
+
+func boolOrEnv(v types.Bool, env string) (bool, error) {
+	if !v.IsNull() {
+		return v.ValueBool(), nil
+	}
+	raw := os.Getenv(env)
+	if raw == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", env, err)
+	}
+	return b, nil
+}
+
+func validateURL(raw string) error {
+	if raw == "" {
+		return errors.New("url is required, set it in the provider or with KAFKA_CONNECT_URL")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("url %q is not a valid URL: %w", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("url %q must use http or https", raw)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("url %q has no host", raw)
+	}
+	if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/connectors") {
+		return fmt.Errorf("url %q must be the base URL of Kafka Connect, without /connectors", raw)
+	}
+	return nil
+}
+
+func newTLSConfig(caFile, crt, key string, insecure bool) (*tls.Config, error) {
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		//nolint:gosec // Skipping verification is an explicit opt-in of the provider user.
-		InsecureSkipVerify: d.Get("tls_auth_is_insecure").(bool),
+		InsecureSkipVerify: insecure,
 	}
 
-	if caFile := d.Get("tls_root_ca_file").(string); caFile != "" {
+	if caFile != "" {
 		pem, err := os.ReadFile(caFile)
 		if err != nil {
 			return nil, fmt.Errorf("reading TLS root CA file: %w", err)
@@ -150,8 +233,6 @@ func newTLSConfig(d *schema.ResourceData) (*tls.Config, error) {
 		}
 	}
 
-	crt := d.Get("tls_auth_crt").(string)
-	key := d.Get("tls_auth_key").(string)
 	if crt == "" || key == "" {
 		return cfg, nil
 	}

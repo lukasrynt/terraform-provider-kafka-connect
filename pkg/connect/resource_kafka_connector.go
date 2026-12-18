@@ -3,221 +3,340 @@ package connect
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 
 	"github.com/lukasrynt/terraform-provider-kafka-connect/pkg/client"
 )
 
 const (
-	keyName            = "name"
-	keyConfig          = "config"
-	keyConfigSensitive = "config_sensitive"
+	keyName = "name"
 
 	defaultTimeout = time.Minute
 )
 
-func kafkaConnectorResource() *schema.Resource {
-	return &schema.Resource{
-		Description:   "Manages a Kafka Connect connector.",
-		CreateContext: connectorCreate,
-		ReadContext:   connectorRead,
-		UpdateContext: connectorUpdate,
-		DeleteContext: connectorDelete,
-		Importer: &schema.ResourceImporter{
-			StateContext: setNameFromID,
+var (
+	_ resource.ResourceWithConfigure      = (*connectorResource)(nil)
+	_ resource.ResourceWithImportState    = (*connectorResource)(nil)
+	_ resource.ResourceWithUpgradeState   = (*connectorResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*connectorResource)(nil)
+)
+
+type connectorResource struct {
+	client *client.Client
+}
+
+type connectorModel struct {
+	ID              types.String   `tfsdk:"id"`
+	Name            types.String   `tfsdk:"name"`
+	Config          types.Map      `tfsdk:"config"`
+	ConfigSensitive types.Map      `tfsdk:"config_sensitive"`
+	Timeouts        timeouts.Value `tfsdk:"timeouts"`
+}
+
+func newConnectorResource() resource.Resource {
+	return &connectorResource{}
+}
+
+func (r *connectorResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_connector"
+}
+
+func (r *connectorResource) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = connectorSchema(ctx)
+}
+
+func connectorSchema(ctx context.Context) schema.Schema {
+	return schema.Schema{
+		MarkdownDescription: "Manages a Kafka Connect connector.",
+		Version:             1,
+		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{
+				MarkdownDescription: "The name of the connector.",
+				Computed:            true,
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			keyName: schema.StringAttribute{
+				MarkdownDescription: "The name of the connector. Must match `config.name`.",
+				Required:            true,
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			},
+			"config": schema.MapAttribute{
+				MarkdownDescription: "Connector configuration. Must contain `name`.",
+				ElementType:         types.StringType,
+				Required:            true,
+			},
+			"config_sensitive": schema.MapAttribute{
+				MarkdownDescription: "Sensitive connector configuration, such as passwords. Masked in plan output.",
+				ElementType:         types.StringType,
+				Optional:            true,
+				Sensitive:           true,
+			},
 		},
-		Timeouts: &schema.ResourceTimeout{
-			Create: schema.DefaultTimeout(defaultTimeout),
-			Read:   schema.DefaultTimeout(defaultTimeout),
-			Update: schema.DefaultTimeout(defaultTimeout),
-			Delete: schema.DefaultTimeout(defaultTimeout),
+		Blocks: map[string]schema.Block{
+			"timeouts": timeouts.BlockAll(ctx),
 		},
-		SchemaVersion: 1,
-		StateUpgraders: []schema.StateUpgrader{{
-			Version: 0,
-			Type:    (&schema.Resource{Schema: connectorSchema()}).CoreConfigSchema().ImpliedType(),
-			Upgrade: unsetEmptyConfigSensitive,
-		}},
-		Schema: connectorSchema(),
 	}
 }
 
-func connectorSchema() map[string]*schema.Schema {
-	return map[string]*schema.Schema{
-		keyName: {
-			Type:        schema.TypeString,
-			Required:    true,
-			ForceNew:    true,
-			Description: "The name of the connector. Must match `config.name`.",
-		},
-		keyConfig: {
-			Type:        schema.TypeMap,
-			Elem:        &schema.Schema{Type: schema.TypeString},
-			Required:    true,
-			Description: "Connector configuration. Must contain `name`.",
-		},
-		keyConfigSensitive: {
-			Type:        schema.TypeMap,
-			Elem:        &schema.Schema{Type: schema.TypeString},
-			Optional:    true,
-			Sensitive:   true,
-			Description: "Sensitive connector configuration, such as passwords. Masked in plan output.",
-		},
+func (r *connectorResource) Configure(
+	_ context.Context,
+	req resource.ConfigureRequest,
+	resp *resource.ConfigureResponse,
+) {
+	if req.ProviderData == nil {
+		return
+	}
+	c, ok := req.ProviderData.(*client.Client)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected provider data",
+			fmt.Sprintf(
+				"Expected *client.Client, got %T. Please report this issue to the provider developers.",
+				req.ProviderData,
+			),
+		)
+		return
+	}
+	r.client = c
+}
+
+func (r *connectorResource) ValidateConfig(
+	ctx context.Context,
+	req resource.ValidateConfigRequest,
+	resp *resource.ValidateConfigResponse,
+) {
+	var m connectorModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	validateNoNullElements(path.Root("config"), m.Config, &resp.Diagnostics)
+	validateNoNullElements(path.Root("config_sensitive"), m.ConfigSensitive, &resp.Diagnostics)
+	validateConfigName(m, &resp.Diagnostics)
+}
+
+func validateNoNullElements(p path.Path, m types.Map, diags *diag.Diagnostics) {
+	for k, v := range m.Elements() {
+		if v.IsNull() {
+			diags.AddAttributeError(p.AtMapKey(k), "Null config value",
+				"Kafka Connect config values cannot be null, remove the key instead.")
+		}
+	}
+}
+
+func validateConfigName(m connectorModel, diags *diag.Diagnostics) {
+	if m.Name.IsUnknown() || m.Config.IsUnknown() {
+		return
+	}
+	configName, ok := m.Config.Elements()[keyName]
+	if !ok {
+		diags.AddAttributeError(path.Root("config"), "Missing config.name",
+			"config.name is the mandatory field identical to the resource name.")
+		return
+	}
+	if configName.IsUnknown() || configName.IsNull() {
+		return
+	}
+	if configName.(types.String).ValueString() != m.Name.ValueString() {
+		diags.AddAttributeError(path.Root("config").AtMapKey(keyName), "Mismatched config.name",
+			"config.name must be identical to the resource name.")
+	}
+}
+
+// configured reports whether the provider has a client, it has none while its configuration is unknown.
+func (r *connectorResource) configured(diags *diag.Diagnostics) bool {
+	if r.client != nil {
+		return true
+	}
+	diags.AddError("Unconfigured provider",
+		"The provider configuration is unknown until apply, so Kafka Connect cannot be reached yet.")
+	return false
+}
+
+func (r *connectorResource) ImportState(
+	ctx context.Context,
+	req resource.ImportStateRequest,
+	resp *resource.ImportStateResponse,
+) {
+	tflog.Info(ctx, "Importing connector", map[string]any{keyName: req.ID})
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(keyName), req.ID)...)
+}
+
+func (r *connectorResource) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	prior := connectorSchema(ctx)
+	return map[int64]resource.StateUpgrader{
+		0: {PriorSchema: &prior, StateUpgrader: unsetEmptyConfigSensitive},
 	}
 }
 
 // unsetEmptyConfigSensitive drops the empty config_sensitive older versions stored for an unset value,
 // which made OpenTofu warn about an invalid plan.
-func unsetEmptyConfigSensitive(_ context.Context, state map[string]any, _ any) (map[string]any, error) {
-	if m, ok := state[keyConfigSensitive].(map[string]any); ok && len(m) == 0 {
-		delete(state, keyConfigSensitive)
+func unsetEmptyConfigSensitive(
+	ctx context.Context,
+	req resource.UpgradeStateRequest,
+	resp *resource.UpgradeStateResponse,
+) {
+	var m connectorModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
-	return state, nil
+	if len(m.ConfigSensitive.Elements()) == 0 {
+		m.ConfigSensitive = types.MapNull(types.StringType)
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
 }
 
-func setNameFromID(ctx context.Context, d *schema.ResourceData, _ any) ([]*schema.ResourceData, error) {
-	connectorName := d.Id()
-	tflog.Info(ctx, "Importing connector", map[string]any{keyName: connectorName})
-	if err := d.Set(keyName, connectorName); err != nil {
-		return nil, err
+func (r *connectorResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	if !r.configured(&resp.Diagnostics) {
+		return
 	}
-
-	return []*schema.ResourceData{d}, nil
-}
-
-func connectorCreate(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
-	c := meta.(*client.Client)
-	name := nameFromRD(d)
-
-	conn := connectorFromRD(d)
-	if err := validateConfigName(conn.Config, name); err != nil {
-		return diag.FromErr(err)
+	var plan connectorModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	timeout, diags := plan.Timeouts.Create(ctx, defaultTimeout)
+	resp.Diagnostics.Append(diags...)
+	conn, diags := plan.connector(ctx)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
-	err := c.CreateConnector(ctx, conn)
+	err := r.client.CreateConnector(ctx, conn)
 	if errors.Is(err, client.ErrAlreadyExists) {
-		return diag.Errorf("%s; import it with `terraform import kafka-connect_connector.<name> %s`", err, name)
+		resp.Diagnostics.AddError("Connector already exists", fmt.Sprintf(
+			"%s; import it with `terraform import kafka-connect_connector.<name> %s`", err, conn.Name))
+		return
 	}
 	if err != nil {
-		return diag.FromErr(err)
+		resp.Diagnostics.AddError("Creating connector failed", err.Error())
+		return
 	}
 
-	tflog.Info(ctx, "Created connector", map[string]any{keyName: name})
-	d.SetId(name)
-	return diag.FromErr(readConnector(ctx, d, c))
+	tflog.Info(ctx, "Created connector", map[string]any{keyName: conn.Name})
+	plan.ID = plan.Name
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func connectorUpdate(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
-	c := meta.(*client.Client)
-	name := nameFromRD(d)
-
-	conn := connectorFromRD(d)
-	if err := validateConfigName(conn.Config, name); err != nil {
-		return diag.FromErr(err)
+func (r *connectorResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	if r.client == nil {
+		tflog.Warn(ctx, "Provider configuration is unknown until apply, keeping the prior state")
+		return
 	}
-
-	tflog.Info(ctx, "Updating connector", map[string]any{keyName: name})
-	if err := c.UpdateConnector(ctx, conn); err != nil {
-		return diag.FromErr(err)
+	var state connectorModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	timeout, diags := state.Timeouts.Read(ctx, defaultTimeout)
+	resp.Diagnostics.Append(diags...)
+	sensitive := map[string]string{}
+	resp.Diagnostics.Append(state.ConfigSensitive.ElementsAs(ctx, &sensitive, false)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
-	return diag.FromErr(readConnector(ctx, d, c))
-}
-
-func connectorDelete(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
-	c := meta.(*client.Client)
-	name := nameFromRD(d)
-
-	tflog.Info(ctx, "Deleting connector", map[string]any{keyName: name})
-	if err := c.DeleteConnector(ctx, name); err != nil {
-		return diag.FromErr(err)
-	}
-
-	d.SetId("")
-	return nil
-}
-
-func connectorRead(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
-	err := readConnector(ctx, d, meta.(*client.Client))
-	if errors.Is(err, client.ErrNotFound) {
-		tflog.Warn(ctx, "Connector not found, removing it from state", map[string]any{keyName: nameFromRD(d)})
-		d.SetId("")
-		return nil
-	}
-	return diag.FromErr(err)
-}
-
-func readConnector(ctx context.Context, d *schema.ResourceData, c *client.Client) error {
-	name := nameFromRD(d)
+	name := state.Name.ValueString()
 	tflog.Debug(ctx, "Reading connector", map[string]any{keyName: name})
-	conn, err := c.GetConnector(ctx, name)
+	conn, err := r.client.GetConnector(ctx, name)
+	if errors.Is(err, client.ErrNotFound) {
+		tflog.Warn(ctx, "Connector not found, removing it from state", map[string]any{keyName: name})
+		resp.State.RemoveResource(ctx)
+		return
+	}
 	if err != nil {
-		return err
+		resp.Diagnostics.AddError("Reading connector failed", err.Error())
+		return
 	}
 
-	// Refresh only the keys config_sensitive already holds, an unset config_sensitive must stay unset.
-	sensitive := mapFromRD(d, keyConfigSensitive)
-	if len(sensitive) > 0 {
-		if err := d.Set(keyConfigSensitive, selectKeys(conn.Config, sensitive)); err != nil {
-			return err
+	// Keep sensitive values out of the non-masked config, refresh only the keys config_sensitive holds.
+	config := make(map[string]string, len(conn.Config))
+	refreshed := make(map[string]string, len(sensitive))
+	for k, v := range conn.Config {
+		if _, ok := sensitive[k]; ok {
+			refreshed[k] = fmt.Sprint(v)
+			continue
 		}
+		config[k] = fmt.Sprint(v)
 	}
-	// Keep sensitive values out of the non-masked config.
-	return d.Set(keyConfig, removeSecondKeysFromFirst(conn.Config, sensitive))
-}
-
-func validateConfigName(config map[string]any, name string) error {
-	n, ok := config[keyName]
-	if !ok {
-		return errors.New("config.name is the mandatory field identical to the resource name")
+	state.Config, diags = types.MapValueFrom(ctx, types.StringType, config)
+	resp.Diagnostics.Append(diags...)
+	if !state.ConfigSensitive.IsNull() {
+		state.ConfigSensitive, diags = types.MapValueFrom(ctx, types.StringType, refreshed)
+		resp.Diagnostics.Append(diags...)
 	}
-	if n != name {
-		return errors.New("config.name must be identical to the resource name")
+	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
+}
+
+func (r *connectorResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	if !r.configured(&resp.Diagnostics) {
+		return
 	}
-	return nil
+	var plan connectorModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	timeout, diags := plan.Timeouts.Update(ctx, defaultTimeout)
+	resp.Diagnostics.Append(diags...)
+	conn, diags := plan.connector(ctx)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	tflog.Info(ctx, "Updating connector", map[string]any{keyName: conn.Name})
+	if err := r.client.UpdateConnector(ctx, conn); err != nil {
+		resp.Diagnostics.AddError("Updating connector failed", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-// connectorFromRD returns the connector sent to Kafka Connect, config includes sensitive values.
-func connectorFromRD(d *schema.ResourceData) client.Connector {
-	return client.Connector{
-		Name:   nameFromRD(d),
-		Config: combineMaps(mapFromRD(d, keyConfig), mapFromRD(d, keyConfigSensitive)),
+func (r *connectorResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	if !r.configured(&resp.Diagnostics) {
+		return
+	}
+	var state connectorModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	timeout, diags := state.Timeouts.Delete(ctx, defaultTimeout)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	name := state.Name.ValueString()
+	tflog.Info(ctx, "Deleting connector", map[string]any{keyName: name})
+	if err := r.client.DeleteConnector(ctx, name); err != nil {
+		resp.Diagnostics.AddError("Deleting connector failed", err.Error())
 	}
 }
 
-func nameFromRD(d *schema.ResourceData) string {
-	return d.Get(keyName).(string)
-}
+// connector returns the connector sent to Kafka Connect, config includes sensitive values.
+func (m connectorModel) connector(ctx context.Context) (client.Connector, diag.Diagnostics) {
+	config := map[string]string{}
+	sensitive := map[string]string{}
+	diags := m.Config.ElementsAs(ctx, &config, false)
+	diags.Append(m.ConfigSensitive.ElementsAs(ctx, &sensitive, false)...)
+	maps.Copy(config, sensitive)
 
-func mapFromRD(d *schema.ResourceData, key string) map[string]any {
-	return d.Get(key).(map[string]any)
-}
-
-func combineMaps(first map[string]any, second map[string]any) map[string]any {
-	union := make(map[string]any)
-	maps.Copy(union, first)
-	maps.Copy(union, second)
-	return union
-}
-
-func selectKeys(from map[string]any, keys map[string]any) map[string]any {
-	selected := make(map[string]any, len(keys))
-	for k := range keys {
-		if v, ok := from[k]; ok {
-			selected[k] = v
-		}
+	conn := client.Connector{Name: m.Name.ValueString(), Config: make(map[string]any, len(config))}
+	for k, v := range config {
+		conn.Config[k] = v
 	}
-	return selected
-}
-
-func removeSecondKeysFromFirst(first map[string]any, second map[string]any) map[string]any {
-	for k := range second {
-		delete(first, k)
-	}
-	return first
+	return conn, diags
 }

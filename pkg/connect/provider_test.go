@@ -4,55 +4,38 @@ import (
 	"os"
 	"testing"
 
-	"github.com/hashicorp/go-cty/cty"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 
+	"github.com/lukasrynt/terraform-provider-kafka-connect/pkg/client"
 	"github.com/lukasrynt/terraform-provider-kafka-connect/pkg/connect"
 )
 
 func TestProvider(t *testing.T) {
 	t.Parallel()
 
-	if err := connect.Provider("test").InternalValidate(); err != nil {
-		t.Fatalf("err: %s", err)
+	resp, err := testServer(t).GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Diagnostics) > 0 {
+		t.Fatalf("invalid schema: %v", resp.Diagnostics)
 	}
 }
 
-func TestValidateURL(t *testing.T) {
-	t.Parallel()
+func testServer(t *testing.T) tfprotov6.ProviderServer {
+	t.Helper()
 
-	validate := connect.Provider("test").Schema["url"].ValidateDiagFunc
-	tests := []struct {
-		url   string
-		valid bool
-	}{
-		{url: "http://localhost:8083", valid: true},
-		{url: "https://connect.example.com/", valid: true},
-		{url: "https://example.com/kafka-connect", valid: true},
-		{url: "", valid: false},
-		{url: "localhost:8083", valid: false},
-		{url: "ftp://localhost:8083", valid: false},
-		{url: "http://", valid: false},
-		{url: "http://localhost:8083/connectors", valid: false},
-		{url: "http://localhost:8083/connectors/", valid: false},
-		{url: "http://%zz", valid: false},
+	server, err := testAccProviders()["kafka-connect"]()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.url, func(t *testing.T) {
-			t.Parallel()
-
-			diags := validate(tt.url, cty.Path{})
-			if diags.HasError() == tt.valid {
-				t.Errorf("expected valid=%t, got %v", tt.valid, diags)
-			}
-		})
-	}
+	return server
 }
 
-func testAccProvider() (*schema.Provider, map[string]func() (*schema.Provider, error)) {
-	p := connect.Provider("test")
-	return p, map[string]func() (*schema.Provider, error){
-		"kafka-connect": func() (*schema.Provider, error) { return p, nil },
+func testAccProviders() map[string]func() (tfprotov6.ProviderServer, error) {
+	return map[string]func() (tfprotov6.ProviderServer, error){
+		"kafka-connect": providerserver.NewProtocol6WithError(connect.New("test")()),
 	}
 }
 
@@ -62,4 +45,8 @@ func testAccPreCheck(t *testing.T) {
 	if os.Getenv("KAFKA_CONNECT_URL") == "" {
 		t.Fatal("KAFKA_CONNECT_URL env var must be set")
 	}
+}
+
+func testClient() *client.Client {
+	return client.New(client.Config{URL: os.Getenv("KAFKA_CONNECT_URL")})
 }
