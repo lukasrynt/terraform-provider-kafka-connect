@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"reflect"
 	"testing"
 
 	r "github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
@@ -98,6 +99,51 @@ func TestAccConnectorAdoptsExistingWithSameConfig(t *testing.T) {
 			},
 		},
 	})
+}
+
+func TestConnectorStateUpgradeV0(t *testing.T) {
+	t.Parallel()
+
+	upgrade := testConnectorResource().StateUpgraders[0].Upgrade
+	tests := []struct {
+		name     string
+		state    map[string]any
+		expected map[string]any
+	}{
+		{
+			name:     "unsets empty config_sensitive",
+			state:    map[string]any{"name": "a", "config_sensitive": map[string]any{}},
+			expected: map[string]any{"name": "a"},
+		},
+		{
+			name:     "keeps set config_sensitive",
+			state:    map[string]any{"name": "a", "config_sensitive": map[string]any{"password": "x"}},
+			expected: map[string]any{"name": "a", "config_sensitive": map[string]any{"password": "x"}},
+		},
+		{
+			name:     "keeps missing config_sensitive",
+			state:    map[string]any{"name": "a"},
+			expected: map[string]any{"name": "a"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := upgrade(context.Background(), tt.state, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tt.expected) {
+				t.Errorf("expected %v, got %v", tt.expected, got)
+			}
+		})
+	}
+}
+
+func testConnectorResource() *schema.Resource {
+	p, _ := testAccProvider()
+	return p.ResourcesMap["kafka-connect_connector"]
 }
 
 func testCheckTasksMax(p *schema.Provider, expected string) r.TestCheckFunc {
