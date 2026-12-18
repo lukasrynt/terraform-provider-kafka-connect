@@ -1,0 +1,17 @@
+---
+page_title: "{{.ProviderShortName}} Provider"
+description: |-
+  Manage Apache Kafka Connect connectors.
+---
+
+# {{.ProviderShortName}} Provider
+
+Manages connectors through the [Kafka Connect REST API](https://kafka.apache.org/documentation/#connect_rest).
+
+Fork of [Mongey/terraform-provider-kafka-connect](https://github.com/Mongey/terraform-provider-kafka-connect).
+
+## Example Usage
+
+{{tffile "examples/provider/provider.tf"}}
+
+{{ .SchemaMarkdown | trimspace }}

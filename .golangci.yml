@@ -1,0 +1,287 @@
+---
+# Inspired by the Golden config for golangci-lint by Marat Reymers.
+# https://github.com/maratori/golangci-lint-config/blob/main/.golangci.yml
+version: "2"
+issues:
+  max-same-issues: 50
+formatters:
+  enable: [goimports, golines, gci, gofmt]
+  settings:
+    goimports:
+      local-prefixes: [github.com/lukasrynt/terraform-provider-kafka-connect]
+    gci:
+      sections: [standard, default, localmodule]
+    golines:
+      max-len: 120
+linters:
+  enable:
+    # You may want to enable:
+    # - exhaustruct  # checks if all structure fields are initialized.
+    - asasalint
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - canonicalheader
+    - clickhouselint
+    - copyloopvar
+    - cyclop
+    - depguard
+    - dupl
+    - durationcheck
+    - embeddedstructfieldcheck
+    - errcheck
+    - errname
+    - errorlint
+    - exhaustive
+    - exptostd
+    - fatcontext
+    - forbidigo
+    - funcorder
+    - funlen
+    - gocheckcompilerdirectives
+    - gochecknoglobals
+    - gochecknoinits
+    - gochecksumtype
+    - gocognit
+    - goconst
+    - gocritic
+    - gocyclo
+    # - godoclint  # We don't use godoc much and it seems to be too strict.
+    - godot
+    - gomoddirectives
+    - goprintffuncname
+    - gosec
+    - govet
+    - iface
+    - ineffassign
+    - intrange
+    - iotamixing
+    - lll
+    - loggercheck
+    - makezero
+    - mirror
+    - mnd
+    - modernize
+    - musttag
+    - nakedret
+    - nestif
+    - nilerr
+    - nilnesserr
+    - nilnil
+    - noctx
+    - nolintlint
+    - nonamedreturns
+    - nosprintfhostport
+    - paralleltest
+    - perfsprint
+    - predeclared
+    - promlinter
+    - protogetter
+    - reassign
+    - recvcheck
+    - revive
+    - rowserrcheck
+    - sloglint
+    - spancheck
+    - sqlclosecheck
+    - staticcheck
+    - testableexamples
+    - testifylint
+    - testpackage
+    - tparallel
+    - unconvert
+    - unparam
+    - unqueryvet
+    - unused
+    - usestdlibvars
+    - usetesting
+    - wastedassign
+    - whitespace
+  settings:
+    cyclop:
+      max-complexity: 30
+      package-average: 10.0
+    depguard:
+      rules:
+        deprecated:
+          files: [$all]
+          deny:
+            - pkg: github.com/golang/protobuf
+              desc:
+                Use google.golang.org/protobuf instead, see
+                https://developers.google.com/protocol-buffers/docs/reference/go/faq#modules
+            - pkg: github.com/satori/go.uuid
+              desc:
+                Use github.com/google/uuid instead, satori's package is not
+                maintained
+            - pkg: github.com/gofrs/uuid$
+              desc:
+                Use github.com/gofrs/uuid/v5 or later, it was not a go module
+                before v5
+        non-test files:
+          files: ["!$test"]
+          deny:
+            - pkg: math/rand$
+              desc: Use math/rand/v2 instead, see https://go.dev/blog/randv2
+        non-main files:
+          files: ["!**/main.go"]
+          deny:
+            - pkg: log$
+              desc: Use log/slog instead, see https://go.dev/blog/slog
+    embeddedstructfieldcheck:
+      forbid-mutex: true
+    errcheck:
+      # Terraform schema guarantees the types returned by ResourceData.Get.
+      check-type-assertions: false
+    exhaustive:
+      check: [switch, mapliteral]
+    exhaustruct:
+      exclude:
+        # std libs
+        - ^net/http.Client$
+        - ^net/http.Cookie$
+        - ^net/http.Request$
+        - ^net/http.Response$
+        - ^net/http.Server$
+        - ^net/http.Transport$
+        - ^net/url.URL$
+        - ^os/exec.Cmd$
+        - ^reflect.StructField$
+        # public libs
+        - ^github.com/Shopify/sarama.Config$
+        - ^github.com/Shopify/sarama.ProducerMessage$
+        - ^github.com/mitchellh/mapstructure.DecoderConfig$
+        - ^github.com/prometheus/client_golang/.+Opts$
+        - ^github.com/spf13/cobra.Command$
+        - ^github.com/spf13/cobra.CompletionOptions$
+        - ^github.com/stretchr/testify/mock.Mock$
+        - ^github.com/testcontainers/testcontainers-go.+Request$
+        - ^github.com/testcontainers/testcontainers-go.FromDockerfile$
+        - ^golang.org/x/tools/go/analysis.Analyzer$
+        - ^google.golang.org/protobuf/.+Options$
+        - ^gopkg.in/yaml.v3.Node$
+    funcorder:
+      struct-method: false
+    funlen:
+      lines: 100
+      statements: 50
+      ignore-comments: true
+    gocognit:
+      min-complexity: 20
+    gochecksumtype:
+      default-signifies-exhaustive: false
+    gocritic:
+      settings:
+        captLocal:
+          paramsOnly: false
+        underef:
+          skipRecvDeref: false
+    # godoclint:
+    #   enable:
+    #     - no-unused-link
+    #     - require-stdlib-doclink
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # too strict
+      settings:
+        shadow:
+          strict: false
+    inamedparam:
+      skip-single-param: true
+    mnd:
+      ignored-functions:
+        - args.Error
+        - flag.Arg
+        - flag.Duration.*
+        - flag.Float.*
+        - flag.Int.*
+        - flag.Uint.*
+        - os.Chmod
+        - os.Mkdir.*
+        - os.OpenFile
+        - os.WriteFile
+        - prometheus.ExponentialBuckets.*
+        - prometheus.LinearBuckets
+    nakedret:
+      max-func-lines: 0
+    nolintlint:
+      allow-no-explanation: [funlen, gocognit, golines]
+      require-explanation: true
+      require-specific: true
+    perfsprint:
+      strconcat: false
+      errorf: false
+    reassign:
+      patterns: [.*]
+    rowserrcheck:
+      packages: [github.com/jmoiron/sqlx]
+    staticcheck:
+      checks:
+        - all
+        # Incorrect or missing package comment.
+        # https://staticcheck.dev/docs/checks/#ST1000
+        - -ST1000
+        # Use consistent method receiver names.
+        # https://staticcheck.dev/docs/checks/#ST1016
+        - -ST1016
+        # Omit embedded fields from selector expression.
+        # https://staticcheck.dev/docs/checks/#QF1008
+        - -QF1008
+    usetesting:
+      os-temp-dir: true
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - path: export_test.go
+        linters: [gochecknoglobals]
+      - source: (prometheus|promauto)
+        linters: [gochecknoglobals]
+      - source: commitHash
+        linters: [gochecknoglobals]
+      # rand/v2 instead of crypto/rand is ok,
+      # we rarely use random numbers for security.
+      - linters:
+          - gosec
+        text: "G404:"
+      - linters: [godot]
+        source: (noinspection|TODO)
+      - linters: [gocritic]
+        source: //noinspection
+      # Links in comments can be long.
+      # We consider 80-symbol words (often links) non-breakable.
+      # Related: https://github.com/golangci/golangci-lint/issues/3983
+      - linters: [lll]
+        source: '^\s*//.*\S{80,}'
+      - linters: [gochecknoglobals]
+        path: (metrics/.*|metrics.go)
+      - source: TODO
+        linters: [godot]
+      - text: should have a package comment
+        linters: [revive]
+      - text:
+          exported \S+ \S+ should have comment( \(or a comment on this block\))?
+          or be unexported
+        linters: [revive]
+      - text: package comment should be of the form ".+"
+        source: // ?(nolint|TODO)
+        linters: [revive]
+      - text: comment on exported \S+ \S+ should be of the form ".+"
+        source: // ?(nolint|TODO)
+        linters: [revive, staticcheck]
+      - path: _test\.go
+        linters:
+          - bodyclose
+          - dupl
+          - errcheck
+          - funlen
+          - gocognit
+          - goconst
+          - gosec
+          - noctx
+          - wrapcheck
